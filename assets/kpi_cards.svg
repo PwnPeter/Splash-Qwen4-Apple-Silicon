@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="144" viewBox="0 0 880 144">
+  <title>Prompt 100K: 510.0 tok/s &#183; Decode (1 user): 56.3 tok/s &#183; Cold Boot: 3.88 s &#183; 100K Context: 30.3 tok/s</title>
+  <g fill="#161b22" stroke="#30363d" stroke-width="1">
+    <rect x="0.5" y="6.5" width="207" height="131" rx="12"/>
+    <rect x="224.5" y="6.5" width="207" height="131" rx="12"/>
+    <rect x="448.5" y="6.5" width="207" height="131" rx="12"/>
+    <rect x="672.5" y="6.5" width="207" height="131" rx="12"/>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <g font-size="12.5" font-weight="500" fill="#8b949e">
+      <text x="18" y="36">Prompt 100K</text>
+      <text x="242" y="36">Decode (1 user)</text>
+      <text x="466" y="36">Cold Boot</text>
+      <text x="690" y="36">100K Context</text>
+    </g>
+    <g font-size="31" font-weight="700" fill="#f0f6fc">
+      <text x="18" y="80">510.0<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="242" y="80">56.3<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="466" y="80">3.88<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">s</tspan></text>
+      <text x="690" y="80">30.3<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+    </g>
+    <g font-size="11" font-weight="500">
+      <text x="18" y="112" fill="#3fb950">+6.7% vs Stock &#183; 511.2 peak</text>
+      <text x="242" y="112" fill="#3fb950">65.5 peak &#183; 94.9 structured</text>
+      <text x="466" y="112" fill="#8b949e">-16% vs Stock &#183; 0.0 MiB swap</text>
+      <text x="690" y="112" fill="#8b949e">0/512 AR diffs &#183; vision active</text>
+    </g>
+  </g>
+</svg>
