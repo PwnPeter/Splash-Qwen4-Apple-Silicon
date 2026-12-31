@@ -37,9 +37,9 @@ Splash ships with **`--verify-rows auto`** enabled by default: its online `Verif
 
 ## Benchmarks
 
-### Splash v1.2.0 vs v1.1.0 vs Stock 1.9.3 (Apple M4 16 GB, 10 GiB Budget, 6-Run Median)
+### This Engine (`v1.2.0`) vs `v1.1.0` vs Upstream Splash 1.9.3 (Apple M4 16 GB, 10 GiB Budget, 6-Run Median)
 
-| Task | Splash v1.2.0 | Splash v1.1.0 | Stock 1.9.3 |
+| Task | This Engine (v1.2.0) | v1.1.0 | Upstream Splash 1.9.3 |
 | :--- | ---: | ---: | ---: |
 | Prompt 100K (cooled) | **508.1 tok/s** | 507.9 tok/s | 477.8 tok/s |
 | Prompt Short (512) | **429.4 tok/s** | 426.4 tok/s | 414.6 tok/s |
@@ -59,8 +59,8 @@ Splash ships with **`--verify-rows auto`** enabled by default: its online `Verif
 
 | Stack (Apple M4 16 GB) | Format | Decode | Prefill & Swap |
 | :--- | :--- | ---: | :--- |
-| **Splash v1.2.0** (this repo) | UD-IQ2_XXS · DF2 · Vision | **61.8–124.7 tok/s** | **508.1** (100K) · **0.0 MiB** swap |
-| Stock Splash 1.9.3 (same Mac) | UD-IQ2_XXS · DF2 · Vision | 51.9 tok/s | 477.8 (100K) · 0.0 MiB swap |
+| **This Engine (v1.2.0)** | UD-IQ2_XXS · DF2 · Vision | **61.8–124.7 tok/s** | **508.1** (100K) · **0.0 MiB** swap |
+| Upstream Splash 1.9.3 (same Mac) | UD-IQ2_XXS · DF2 · Vision | 51.9 tok/s | 477.8 (100K) · 0.0 MiB swap |
 | Upstream Splash ([docs](https://github.com/incoai/splash/blob/main/docs/performance.md#smaller-ggufs-on-16-gb-macs)) | UD-Q2_K_XL · DF2 · Vision | 31–42 tok/s | ~503 (3.4K) · 29–39% experts |
 | llama.cpp b13007 ([report](https://blog.gethin.online/en/qwen4-35b-a3b-on-16gb-mac-mini/)) | UD-IQ2_XXS Metal | ~30.0 tok/s | 264 (14K) · **11.8 GB** swap |
 | llama.cpp b13132 ([report](https://blog.gethin.online/en/qwen4-35b-a3b-on-16gb-mac-mini/)) | UD-IQ2_XXS Metal | 25.0–25.5 tok/s | 267–286 · **3.0–3.8 GB** swap |
@@ -82,7 +82,7 @@ Splash ships with **`--verify-rows auto`** enabled by default: its online `Verif
 
 ## Quick Start
 
-Requires Apple Silicon (M3 / M4 / M5), macOS 26.4+, Xcode Metal 4 toolchain, and Python 3.13+. Model weights are not included.
+Requires Apple Silicon (M3 / M4 / M5), macOS 26.4+, Xcode Metal 4 toolchain, and Python 3.13+. Model weights are not included. *(Native macOS execution is required — Docker and Podman run inside a Linux VM on macOS without native Metal 4 GPU access.)*
 
 ```bash
 # 1. Build the engine binary and Metal 4 library
