@@ -16,9 +16,15 @@ linear, C1 SIMD sampling, <=16 KiB sharded block_indexer with float4 stores
 and 32x bin-0 radix_select, IQ4_XS/Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ3_S/IQ2 GGUF
 repack and IQ3_S INT8 MoE Neural Accelerator kernels, Apple10 wide-decode
 gdn_sg16, scan-aware ARC ExpertStore with allocation-free plan reuse,
-single-mutex batch-retired SparseRowStore PLE hints with ascending LBA sort,
-bounded SsdReaders pool wakeups, MemoryGovernor soft-warning hardening,
-benchmarks, visual assets, and documentation — are Copyright (c) 2026 PwnPeter.
+adaptive multi-guess decode read-ahead (1 to 4 experts) with cross-cycle
+staging retention, 4 KiB APFS block-aligned F_NOCACHE reads, router score-margin
+ranking with online per-expert bias tracking, lock-free ARM64 yield Metal
+host-step handoff, zero-allocation encoder scratch and resource-table caching,
+4 MiB buffered GGUF header parsing, 32 MiB batched GGUF GPU staging, parallel
+WeightImages zero-fill, 64-token cycling streamed-PLE warmup, single-mutex
+batch-retired SparseRowStore PLE hints with ascending LBA sort, bounded
+SsdReaders pool wakeups, MemoryGovernor soft-warning hardening, benchmarks,
+visual assets, and documentation — are Copyright (c) 2026 PwnPeter.
 
 Any redistribution, fork, or derivative work MUST preserve the Apache-2.0
 LICENSE and this NOTICE file crediting both PwnPeter and upstream

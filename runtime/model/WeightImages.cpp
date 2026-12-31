@@ -151,14 +151,34 @@ void parallelFor(size_t count, const std::function<void(size_t index, unsigned t
 
 void zeroUnwritten(std::span<uint8_t> image, std::vector<std::pair<uint64_t, uint64_t>> extents) {
   std::sort(extents.begin(), extents.end());
-  uint64_t written = 0;
+  constexpr uint64_t kZeroSliceBytes = 1 << 20;
+  std::vector<std::pair<uint64_t, uint64_t>> gaps;
+  uint64_t written = 0, totalZero = 0;
   for (const auto &[offset, bytes] : extents) {
     if (offset > image.size() || bytes > image.size() - offset)
       throw std::out_of_range("weight image extent is out of bounds");
-    if (offset > written) std::memset(image.data() + written, 0, offset - written);
+    if (offset > written) {
+      gaps.emplace_back(written, offset - written);
+      totalZero += offset - written;
+    }
     written = std::max(written, offset + bytes);
   }
-  std::memset(image.data() + written, 0, image.size() - written);
+  if (written < image.size()) {
+    gaps.emplace_back(written, image.size() - written);
+    totalZero += image.size() - written;
+  }
+  if (totalZero < 4 * kZeroSliceBytes) {
+    for (const auto &[offset, bytes] : gaps) std::memset(image.data() + offset, 0, bytes);
+    return;
+  }
+  std::vector<std::pair<uint64_t, uint64_t>> slices;
+  for (const auto &[offset, bytes] : gaps)
+    for (uint64_t at = 0; at < bytes; at += kZeroSliceBytes)
+      slices.emplace_back(offset + at, std::min(kZeroSliceBytes, bytes - at));
+  parallelFor(slices.size(), [&](size_t index, unsigned) {
+    const auto &[offset, bytes] = slices[index];
+    std::memset(image.data() + offset, 0, bytes);
+  });
 }
 
 } // namespace splash::model

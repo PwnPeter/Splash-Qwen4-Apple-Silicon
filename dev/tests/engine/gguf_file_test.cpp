@@ -172,6 +172,26 @@ int main() {
             "duplicate GGUF metadata key: fixture.widths");
     rejects("overflowing array size", emptyUint64Array(uint64_t{1} << 62), overflow);
     rejects("truncated array", emptyUint64Array(100), "GGUF header is truncated");
+    {
+      // Exercise fast-path string array skipping over both valid and truncated arrays.
+      gguf::Bytes strings;
+      gguf::append(strings, gguf::kString);
+      gguf::append<uint64_t>(strings, 1500);
+      for (uint32_t i = 0; i < 1500; ++i) gguf::appendString(strings, "tok_" + std::to_string(i));
+      splash::test::writeFile(path, gguf::file({{"tokenizer.ggml.tokens", gguf::kArray, strings},
+                                                gguf::stringKey("general.architecture", "fixture")},
+                                               {block}));
+      splash::model::WeightSource strSource(path);
+      splash::model::GgufFile strFile(strSource);
+      require(strFile.metadata().architecture() == "fixture" && strFile.require("weight").bytes == kQ4KBlockBytes,
+              "string array skip corrupted subsequent GGUF keys or tensors");
+      gguf::Bytes cutStrings;
+      gguf::append(cutStrings, gguf::kString);
+      gguf::append<uint64_t>(cutStrings, 2);
+      gguf::appendString(cutStrings, "ok");
+      gguf::append<uint64_t>(cutStrings, 999999);
+      rejects("truncated string array entry", array(cutStrings), "GGUF header is truncated");
+    }
     gguf::Bytes nested;
     for (int i = 0; i < 18; ++i) {
       gguf::append(nested, gguf::kArray);

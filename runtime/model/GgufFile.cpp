@@ -51,7 +51,19 @@ public:
     if (length) bytes(value.data(), length);
     return value;
   }
-  void skipString() { skip(scalar<uint64_t>()); }
+  void skipString() {
+    if (position_ >= bufferStart_ && position_ + sizeof(uint64_t) <= bufferStart_ + buffered_) {
+      uint64_t length = 0;
+      std::memcpy(&length, buffer_.data() + (position_ - bufferStart_), sizeof(length));
+      position_ += sizeof(length);
+      skip(length);
+      return;
+    }
+    skip(scalar<uint64_t>());
+  }
+  void skipStringArray(uint64_t count) {
+    for (uint64_t i = 0; i < count; ++i) skipString();
+  }
   [[nodiscard]] uint64_t position() const noexcept { return position_; }
 
 private:
@@ -64,7 +76,7 @@ private:
     readWeightBytes(source_.descriptor(), bufferStart_, std::span(buffer_).first(buffered_));
   }
   const WeightSource &source_;
-  std::vector<uint8_t> buffer_ = std::vector<uint8_t>(1024 * 1024);
+  std::vector<uint8_t> buffer_ = std::vector<uint8_t>(4 * 1024 * 1024);
   uint64_t bufferStart_ = 0, buffered_ = 0;
   uint64_t position_ = 0;
   uint64_t retainedStrings_ = 0;
@@ -106,7 +118,9 @@ double numericValue(Reader &reader, uint32_t type) {
 void skipValue(Reader &reader, uint32_t type, unsigned depth);
 
 void skipArray(Reader &reader, uint32_t element, uint64_t count, unsigned depth) {
-  if (element == kString || element == kArray) {
+  if (element == kString) {
+    reader.skipStringArray(count);
+  } else if (element == kArray) {
     for (uint64_t i = 0; i < count; ++i) skipValue(reader, element, depth + 1);
   } else {
     reader.skip(checkedMultiply<GgufError>(count, scalarBytes(element), "GGUF size"));

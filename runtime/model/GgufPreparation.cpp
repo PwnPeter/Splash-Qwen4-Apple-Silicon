@@ -694,6 +694,9 @@ void requireRepack(const gguf::Repack &repack, uint64_t imageBytes) {
 // bound from `inputOffset` on at index `input` beside `buffers`.
 struct GpuChunk {
   std::function<void(uint8_t *host)> stage;
+  std::optional<FileRows> stored;
+  uint64_t storedBytes = 0;
+  uint64_t stagingBytes = 0;
   std::string pipeline;
   uint32_t input = 0;
   uint64_t inputOffset = 0;
@@ -774,9 +777,17 @@ void addRepackChunks(metal::MetalBackend &backend, const metal::MetalBuffer &ima
         std::memset(host + (zero - firstRow) * rowBytes, 0, (firstRow + rows - zero) * rowBytes);
       }
     };
+    const uint64_t rawBytes = rows * rowBytes;
+    const uint64_t stagingBytes = stored
+                                      ? alignUp(std::max(stored->offset + rawBytes,
+                                                         std::min(alignUp(stored->offset + rawBytes),
+                                                                  stored->file->bytes())) -
+                                                stored->offset / kHostPageBytes * kHostPageBytes)
+                                      : alignUp(rawBytes);
     // One thread per row and 32-column group; the kernel bounds the half threadgroup an odd tile count leaves.
-    chunks.push_back({stage, "gguf_repack", 0, stored ? stored->offset % kHostPageBytes : 0,
-                      {{1, backend.view(image, at[0], extent)}}, 2, paramBytes(params), rows * (repack.columns / 32)});
+    chunks.push_back({stage, stored, stored ? rawBytes : 0, stagingBytes, "gguf_repack", 0,
+                      stored ? stored->offset % kHostPageBytes : 0, {{1, backend.view(image, at[0], extent)}}, 2,
+                      paramBytes(params), rows * (repack.columns / 32)});
   }
 }
 
@@ -807,7 +818,8 @@ void addDecodedChunks(metal::MetalBackend &backend, const metal::MetalBuffer &im
         readRows(rows, first + row, std::min(batch, count - row), host + row * rows.rowBytes);
       });
     };
-    chunks.push_back({stage, std::string("gguf_embed_f32_") + format.name, 1, 0, {{0, ids}, {2, output}}, 3,
+    chunks.push_back({stage, std::nullopt, 0, alignUp(count * rows.rowBytes),
+                      std::string("gguf_embed_f32_") + format.name, 1, 0, {{0, ids}, {2, output}}, 3,
                       paramBytes(params), count * columns});
   }
 }
@@ -952,7 +964,7 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
   for (const gguf::Fill &fill : plan.fills) extents.emplace_back(fill.offset, fill.bytes.size());
   // The CPU converts these copies, the GPU decodes the rest, whole rows alone.
   std::vector<const gguf::Copy *> decoded;
-  uint64_t staging = 0, ids = 0;
+  uint64_t ids = 0;
   for (const gguf::Copy &copy : plan.copies) {
     const bool decodes = copy.conversion == gguf::Conversion::DequantizeToFloat32;
     if (!copy.source.rows || !copy.source.rowBytes || !validWindow(copy.source) ||
@@ -963,7 +975,6 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
     extents.emplace_back(copy.destination, copyBytes(copy));
     if (!decodes) continue;
     decoded.push_back(&copy);
-    staging = std::max(staging, decodedRun(copy) * copy.source.rowBytes);
     ids = std::max(ids, decodedRun(copy));
   }
   for (const gguf::Repack &repack : plan.repacks) {
@@ -972,8 +983,7 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
     const auto sizes = planeBytes(quant_planes(repack.planes()), repack.rows, repack.columns);
     for (size_t plane = 0; plane < sizes.size(); ++plane) extents.emplace_back(offsets[plane], sizes[plane]);
     if (repack.norms) extents.emplace_back(repack.norms, repack.rows * sizeof(float));
-    const uint64_t rowBytes = ggufRowBytes(kQuantFormats[repack.format], repack.columns);
-    staging = std::max(staging, alignUp(repackRows(repack) * rowBytes) + kHostPageBytes);
+    static_cast<void>(repackRows(repack));
   }
   for (const OqhSection &part : plan.trellis) {
     extents.emplace_back(part.words, part.descriptor.plane0Bytes);
@@ -998,26 +1008,86 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
   std::vector<GpuChunk> gpuChunks;
   for (const gguf::Repack &repack : plan.repacks) addRepackChunks(backend, image, repack, gpuChunks);
   for (const gguf::Copy *copy : decoded) addDecodedChunks(backend, image, *copy, rowIds, gpuChunks);
-  // Two staging buffers, so that one fills while the GPU reads the other.
+  // Pack consecutive small repack/decode chunks into batches up to kGgufRepackStagingBytes so a layer's
+  // tensors read concurrently in one parallelFor and submit in one Metal command buffer.
+  struct GpuBatch {
+    size_t first = 0, count = 0;
+    uint64_t bytes = 0;
+    std::vector<uint64_t> offsets;
+  };
+  std::vector<GpuBatch> batches;
+  uint64_t batchStaging = 0;
+  for (size_t i = 0; i < gpuChunks.size(); ++i) {
+    const uint64_t need = gpuChunks[i].stagingBytes;
+    if (batches.empty() || batches.back().bytes + need > kGgufRepackStagingBytes) {
+      batches.push_back({i, 1, need, {0}});
+    } else {
+      GpuBatch &batch = batches.back();
+      batch.offsets.push_back(batch.bytes);
+      batch.bytes += need;
+      ++batch.count;
+    }
+    batchStaging = std::max(batchStaging, batches.back().bytes);
+  }
+  // Two staging buffers when multiple batches pipeline, or one when the whole image fits in a single batch.
   std::array<metal::MetalBuffer, 2> inputs;
-  for (size_t i = 0; i < std::min<size_t>(2, gpuChunks.size()); ++i)
-    inputs[i] = backend.allocateBuffer(staging, metal::BufferStorage::Shared, "load/rows");
+  for (size_t i = 0; i < std::min<size_t>(2, batches.size()); ++i)
+    inputs[i] = backend.allocateBuffer(batchStaging, metal::BufferStorage::Shared, "load/rows");
   pipelineChunks(
-      gpuChunks.size(),
+      batches.size(),
       [&](size_t index, unsigned buffer) {
-        gpuChunks[index].stage(static_cast<uint8_t *>(inputs[buffer].contents()));
+        const GpuBatch &batch = batches[index];
+        uint8_t *base = static_cast<uint8_t *>(inputs[buffer].contents());
+        if (batch.count == 1) {
+          gpuChunks[batch.first].stage(base);
+          return;
+        }
+        struct SliceRead {
+          const WeightSource *file = nullptr;
+          uint64_t offset = 0, length = 0;
+          uint8_t *host = nullptr;
+          const GpuChunk *fallback = nullptr;
+        };
+        std::vector<SliceRead> reads;
+        reads.reserve(batch.count * 2);
+        for (size_t k = 0; k < batch.count; ++k) {
+          const GpuChunk &chunk = gpuChunks[batch.first + k];
+          uint8_t *dst = base + batch.offsets[k];
+          if (chunk.stored) {
+            const uint64_t start = chunk.stored->offset / kHostPageBytes * kHostPageBytes;
+            const uint64_t end = chunk.stored->offset + chunk.storedBytes;
+            const uint64_t length = std::max(end, std::min(alignUp(end), chunk.stored->file->bytes())) - start;
+            for (uint64_t at = 0; at < length; at += kChunkReadBytes)
+              reads.push_back({chunk.stored->file, start + at, std::min(kChunkReadBytes, length - at), dst + at,
+                               nullptr});
+          } else {
+            reads.push_back({nullptr, 0, 0, dst, &chunk});
+          }
+        }
+        parallelFor(reads.size(), [&](size_t task, unsigned) {
+          const SliceRead &read = reads[task];
+          if (read.fallback) read.fallback->stage(read.host);
+          else read.file->readFile(read.offset, {read.host, read.length});
+        });
       },
       [&](size_t index, unsigned buffer) {
-        const GpuChunk &chunk = gpuChunks[index];
-        decltype(metal::ComputeDispatch::buffers) buffers;
-        buffers.insert(buffers.end(), chunk.buffers.begin(), chunk.buffers.end());
-        buffers.push_back({chunk.input, backend.view(inputs[buffer], chunk.inputOffset, staging - chunk.inputOffset)});
-        const metal::ComputeDispatch dispatch{chunk.pipeline,
-                                              std::move(buffers),
-                                              {{chunk.paramsIndex, chunk.params.data(), chunk.params.size()}},
-                                              {(chunk.items + 255) / 256, 1, 1},
-                                              {256, 1, 1}};
-        return backend.submitCommandAsync(std::span<const metal::ComputeDispatch>(&dispatch, 1));
+        const GpuBatch &batch = batches[index];
+        std::vector<metal::ComputeDispatch> dispatches;
+        dispatches.reserve(batch.count);
+        for (size_t k = 0; k < batch.count; ++k) {
+          const GpuChunk &chunk = gpuChunks[batch.first + k];
+          decltype(metal::ComputeDispatch::buffers) buffers;
+          buffers.insert(buffers.end(), chunk.buffers.begin(), chunk.buffers.end());
+          const uint64_t viewOffset = batch.offsets[k] + chunk.inputOffset;
+          const uint64_t viewLength = chunk.stagingBytes - chunk.inputOffset;
+          buffers.push_back({chunk.input, backend.view(inputs[buffer], viewOffset, viewLength)});
+          dispatches.push_back({chunk.pipeline,
+                                std::move(buffers),
+                                {{chunk.paramsIndex, chunk.params.data(), chunk.params.size()}},
+                                {(chunk.items + 255) / 256, 1, 1},
+                                {256, 1, 1}});
+        }
+        return backend.submitCommandAsync(dispatches);
       });
   for (const gguf::Repack &repack : plan.repacks) {
     if (!repack.norms) continue;

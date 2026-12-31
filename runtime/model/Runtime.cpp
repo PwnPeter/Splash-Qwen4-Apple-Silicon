@@ -442,6 +442,8 @@ struct Runtime::Impl {
   // The first decode warmup checks the level of the kept step costs; a table this start measured replaces them.
   bool warmedUp = false, measuredSteps = false;
   bool preparedVision = false;
+  bool preparedInsideCapture = false;
+  std::vector<uint32_t> preparedDraftRebuildRows;
   // The fewest rows of each kernel class of a decode step, up to `mostStepRows`; no lane count changes them.
   std::vector<uint32_t> stepClasses;
   // The widths whose step costs the start measures.
@@ -4129,9 +4131,12 @@ WarmupStepResult Runtime::warmupPrefill(uint32_t rows, PrefillWarmup warmup) {
   constexpr uint64_t id = kWarmupId;
   double wallSeconds = 0.0;
   std::vector<WarmupLaneResult> lanes;
-  // Distinct tokens route to as many experts as a prompt's, so the first request finds a store that holds some.
+  // Cycle through 64 tokens when a streamed PLE table is active so 2048-row warmup avoids ~32K random SSD reads
+  // while still exercising RoPE positions, KV pages, pipelines, and diverse MoE expert routing.
+  const uint32_t vocab = impl_->geometry.target.vocabularySize;
+  const uint32_t period = impl_->model.streamedTable() ? std::min<uint32_t>(vocab, 64u) : vocab;
   std::vector<uint32_t> warmupPrompt(rows);
-  for (uint32_t row = 0; row < rows; ++row) warmupPrompt[row] = row % impl_->geometry.target.vocabularySize;
+  for (uint32_t row = 0; row < rows; ++row) warmupPrompt[row] = row % period;
   ModelRequest request;
   request.id = id;
   request.prompt = warmupPrompt;
@@ -4165,9 +4170,16 @@ WarmupStepResult Runtime::warmupPrefill(uint32_t rows, PrefillWarmup warmup) {
     }
     wallSeconds = std::chrono::duration<double>(AwakeClock::now() - phaseStart).count();
     // A restore's draft rebuild runs in no other command, and memory may rule out the restore warmup.
-    impl_->prepareDraftRebuild(0, std::min(rows, ExecutionLimits::draftContextTokens));
+    const uint32_t rebuildRows = std::min(rows, ExecutionLimits::draftContextTokens);
+    if (std::ranges::find(impl_->preparedDraftRebuildRows, rebuildRows) == impl_->preparedDraftRebuildRows.end()) {
+      impl_->prepareDraftRebuild(0, rebuildRows);
+      impl_->preparedDraftRebuildRows.push_back(rebuildRows);
+    }
     // No warmup captures a state inside its chunk or runs the state codec.
-    impl_->prepareInsideCapture(0);
+    if (!impl_->preparedInsideCapture) {
+      impl_->prepareInsideCapture(0);
+      impl_->preparedInsideCapture = true;
+    }
     // Kernels also change with a chunk's history, and this chunk has none.
     impl_->prepareLongestPrefill(impl_->request(id), std::min(rows, kPrefillRows));
     end(id);

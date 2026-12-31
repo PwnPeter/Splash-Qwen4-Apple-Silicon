@@ -2365,6 +2365,389 @@ int streamedLateReadAhead(MetalBackend &backend, const std::filesystem::path &di
   return ok ? 0 : 1;
 }
 
+// A model whose input column g routes experts 8g to 8g + 7, the lower ones the likelier, in a store of two such blocks
+// with a slot for every expert, none read yet. Every read of the file is counted.
+struct GroupedExperts final {
+  GroupedExperts(MetalBackend &backend, const std::filesystem::path &path)
+      : backend(backend), m(makeModel(backend, shape, modelFormats(shape, Q40, false, true), rng)), file(m, path),
+        store(backend, file.blocks, shape, storeOptions(arenaBytes(m, 2 * shape.experts), file.blocks, shape)) {
+    std::vector<float> router(uint64_t{shape.experts} * shape.hiddenSize, 0.0f);
+    for (uint32_t e = 0; e < shape.experts; ++e)
+      router[uint64_t{e} * shape.hiddenSize + e / 8] = 11.0f - 0.25f * float(e % 8);
+    m.router.values = router;
+    m.weights.router = m.router.segment = floatSegment(backend, router, shape.experts, shape.hiddenSize);
+    growToCap(store);
+    streamed = {m.weights, m.weights};
+    for (uint32_t block = 0; block < 2; ++block) store.bind(block, streamed[block]);
+    gReadBytes = 0;
+    gCountReads = true;
+  }
+  ~GroupedExperts() { gCountReads = false; }
+
+  // A decode step's rows and the resident experts' output of them.
+  struct Rows final {
+    Buffers b;
+    std::vector<uint16_t> want;
+  };
+  Rows rowsOf(uint32_t group) {
+    return rowsOf([&](uint32_t, float *input) { input[group] = 1.0f; });
+  }
+  // `fill` sets a row's columns that are not zero: expert e's score is column e / 8 times 11 - 0.25 * (e % 8).
+  Rows rowsOf(const std::function<void(uint32_t, float *)> &fill) {
+    Rows rows;
+    freshRows(backend, rows.b, shape, rng);
+    for (uint32_t row = 0; row < plan.plan.rows(); ++row) {
+      float *input = rows.b.input.data() + uint64_t{row} * shape.hiddenSize;
+      std::fill_n(input, shape.experts / 8, 0.0f);
+      fill(row, input);
+    }
+    rows.b.moe.input = bfloatBuffer(backend, rows.b.input, "moe-input");
+    rows.want = runWeights(backend, m.weights, rows.b, plan);
+    return rows;
+  }
+  // Whether `block` gives them the same bits.
+  bool runs(uint32_t block, Rows &rows) {
+    return runWeights(backend, streamed[block], rows.b, plan) == rows.want &&
+           slotsHoldTheirExperts(m, streamed[block], rows.b, plan.plan) && store.stats().failure.empty();
+  }
+  // As runs() of the first block, then of the second, whose load comes while the reads of the gates of experts
+  // [expert, expert + count) are held up, `held` of them.
+  bool runsHeld(Rows &first, Rows &second, uint32_t expert, uint32_t count, uint32_t held) {
+    const splash::model::gguf::TensorRows &gate = file.blocks.blocks[0].projections[0].sources[0];
+    const auto start = [&](uint32_t of) {
+      return (gate.file->dataOffset() + gate.offset + uint64_t{of} * shape.expertIntermediateSize * gate.rowBytes) /
+             kFileBlock * kFileBlock;
+    };
+    struct stat written {};
+    require(!stat(file.path.c_str(), &written), "the test's expert file is gone");
+    gHoldAfter = start(expert) - 1;
+    gHoldBefore = start(expert + count - 1) + 1;
+    gHeldReads = 0;
+    gHoldFile = written.st_ino;
+    CommandGraph graph;
+    for (uint32_t block = 0; Rows *rows : {&first, &second}) {
+      allocate(backend, rows->b, plan.plan);
+      verifyLanes(backend, rows->b, plan);
+      splash::test::addMoeStep(graph, rows->b.moe, streamed[block], plan.plan);
+      if (!block++)
+        graph.host([held] {
+          for (int wait = 0; gHeldReads < held && wait < 1000; ++wait)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          gHoldFile = 0;
+        });
+    }
+    static_cast<void>(backend.submitCommandAsync(graph.command()).wait());
+    gHoldFile = 0;
+    bool ok = gHeldReads == held && store.stats().failure.empty();
+    for (uint32_t block = 0; const Rows *rows : {&first, &second})
+      ok = std::equal(rows->want.begin(), rows->want.end(),
+                      static_cast<const uint16_t *>(rows->b.moe.output.contents())) &&
+           slotsHoldTheirExperts(m, streamed[block++], rows->b, plan.plan) && ok;
+    return ok;
+  }
+  // The bytes of the file's blocks that hold experts [first, first + count).
+  [[nodiscard]] uint64_t fileBytes(uint32_t first, uint32_t count) const {
+    uint64_t bytes = 0;
+    for (const splash::model::gguf::Repack &repack : file.blocks.blocks[0].projections) {
+      const splash::model::gguf::TensorRows &rows = repack.sources[0];
+      const uint64_t expert = repack.rows / shape.experts * rows.rowBytes;
+      const uint64_t from = rows.file->dataOffset() + rows.offset + first * expert, to = from + count * expert;
+      bytes += std::min((to + kFileBlock - 1) / kFileBlock * kFileBlock, rows.file->bytes()) -
+               from / kFileBlock * kFileBlock;
+    }
+    return bytes;
+  }
+  // Whether the reads so far reach `bytes`, once those in the background ended, and stay there.
+  static bool readsReach(uint64_t bytes) {
+    for (int wait = 0; gReadBytes < bytes && wait < 2000; ++wait)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return gReadBytes == bytes;
+  }
+  [[nodiscard]] ExpertStoreStats::Use decode() const { return store.stats().uses[1]; }
+
+  static constexpr uint64_t kFileBlock = 4096;
+  const MoeShape shape{256, 512, 8, 256};
+  MetalBackend &backend;
+  std::mt19937 rng{251};
+  Model m;
+  ExpertFile file;
+  ExpertStore store;
+  std::array<BlockMoeWeights, 2> streamed;
+  const StepPlan plan = decodeStep(shape, 1);
+};
+
+// An expert read ahead for a load that does not route it stays staged: the later load that routes it reads only the
+// others, but all once the store gave its memory back in between.
+int streamedKeptReadAhead(MetalBackend &backend, const std::filesystem::path &directory) {
+  constexpr uint32_t kGroups = 7;
+  GroupedExperts test(backend, directory / "kept-read-ahead.bin");
+  std::vector<GroupedExperts::Rows> rows;
+  for (uint32_t group = 0; group <= kGroups; ++group) rows.push_back(test.rowsOf(group));
+  uint64_t read = test.fileBytes(0, 8);
+  bool ok = test.runs(1, rows[0]);
+  // The first block's step reads its group, then the likeliest expert of the same one for the second block, which
+  // routes group 0 instead.
+  for (uint32_t group = 1; group <= kGroups; ++group) {
+    ok = test.runs(0, rows[group]) && ok;
+    read += test.fileBytes(8 * group, 8) + test.fileBytes(8 * group, 1);
+    ok = test.readsReach(read) && ok;
+    ok = test.runs(1, rows[0]) && ok;
+  }
+  if (!ok || test.decode().prefetched || test.decode().readAhead != kGroups) {
+    printf("streamed experts: %llu experts, not %u, were read ahead for loads that did not route them, or a step's "
+           "bits or reads differ FAIL\n",
+           (unsigned long long)test.decode().readAhead, kGroups);
+    return 1;
+  }
+  uint32_t kept = 0;
+  for (uint32_t group = 1; group <= kGroups; ++group) {
+    const uint64_t prefetched = test.decode().prefetched;
+    ok = test.runs(1, rows[group]) && ok;
+    read += test.fileBytes(8 * group + 1, 7);
+    kept += test.readsReach(read) && test.decode().prefetched == prefetched + 1;
+  }
+  ok = ok && kept == kGroups;
+  GroupedExperts::Rows last = test.rowsOf(kGroups + 1);
+  ok = test.runs(0, last) && ok;
+  read += test.fileBytes(8 * (kGroups + 1), 8) + test.fileBytes(8 * (kGroups + 1), 1);
+  ok = test.readsReach(read) && test.runs(1, rows[0]) && ok;
+  test.store.release();
+  require(test.store.restore(splash::test::admitAll), "the store was not restored");
+  ok = test.runs(1, last) && ok;
+  if (!test.readsReach(read + test.fileBytes(8 * (kGroups + 1), 8))) {
+    printf("streamed experts: a guess outlived the staging that a release gave back FAIL\n");
+    return 1;
+  }
+  printf("streamed experts: %u of %u experts read ahead for loads that did not route them were staged still for those "
+         "that did %s\n",
+         kept, kGroups, ok ? "ok" : "FAIL");
+  return ok ? 0 : 1;
+}
+
+// A store guesses one expert more once eight read-aheads in turn ended before the loads they were for, up to four, and
+// only as many as did where one is late. A load that finds its guesses' reads under way reads no byte of them again.
+int streamedGuesses(MetalBackend &backend, const std::filesystem::path &directory) {
+  constexpr uint32_t kMost = 4, kInTurn = 8;
+  GroupedExperts test(backend, directory / "guesses.bin");
+  GroupedExperts::Rows zero = test.rowsOf(0);
+  uint64_t read = test.fileBytes(0, 8);
+  bool ok = test.runs(1, zero);
+  uint32_t group = 0;
+  const auto failed = [&](const char *what) {
+    printf("streamed experts: %s in step %u of the guesses FAIL\n", what, group);
+    return 1;
+  };
+  // What the first block's step reads of its group, then ahead for the second block.
+  const auto guessed = [&](uint32_t guesses) {
+    uint64_t bytes = test.fileBytes(8 * group, 8);
+    for (uint32_t guess = 0; guess < guesses; ++guess) bytes += test.fileBytes(8 * group + guess, 1);
+    return bytes;
+  };
+  for (uint32_t step = 0; step < kInTurn * kMost; ++step) {
+    ++group;
+    const uint32_t guesses = 1 + step / kInTurn;
+    GroupedExperts::Rows rows = test.rowsOf(group);
+    const uint64_t prefetched = test.decode().prefetched;
+    ok = test.runs(0, rows) && ok;
+    read += guessed(guesses);
+    if (!test.readsReach(read)) return failed("not one expert more each eight steps was read ahead");
+    ok = test.runs(1, rows) && ok;
+    read += test.fileBytes(8 * group + guesses, 8 - guesses);
+    if (!test.readsReach(read) || test.decode().prefetched != prefetched + guesses || !ok)
+      return failed("a guess was read again, or bits differ");
+  }
+  // Each of the four readers holds up a guess's gate, the first after the step's own of the group; no reader takes the
+  // last guess's other rows, which the load reads.
+  {
+    ++group;
+    GroupedExperts::Rows rows = test.rowsOf(group);
+    const uint64_t prefetched = test.decode().prefetched;
+    ok = test.runsHeld(rows, rows, 8 * group, kMost, 1 + kMost);
+    read += guessed(kMost) + test.fileBytes(8 * group + kMost, 8 - kMost);
+    if (!test.readsReach(read) || test.decode().prefetched != prefetched + kMost - 1 || !ok)
+      return failed("a load beside its guesses' reads read some again, or bits differ");
+  }
+  // Three guesses now, late for a load that routes none of them, then one.
+  {
+    ++group;
+    GroupedExperts::Rows rows = test.rowsOf(group);
+    ok = test.runsHeld(rows, zero, 8 * group, kMost - 1, kMost);
+    read += guessed(kMost - 1);
+    if (!test.readsReach(read) || !ok) return failed("a late read-ahead left another number of guesses than it read");
+    ++group;
+    rows = test.rowsOf(group);
+    ok = test.runs(0, rows);
+    read += guessed(1);
+    if (!test.readsReach(read) || !ok) return failed("more than one expert was read ahead after a late read-ahead");
+  }
+  printf("streamed experts: 1 to %u experts are read ahead while that ends in time, one again after it was late, and "
+         "no byte twice ok\n",
+         kMost);
+  return 0;
+}
+
+// A cycle guesses the expert whose score one of its rows puts furthest above, or least below, the last that row routes:
+// one that just misses where the next block holds all it routes, and one that a row routes clearly before one that more
+// rows barely do.
+int streamedLikeliest(MetalBackend &backend, const std::filesystem::path &directory) {
+  GroupedExperts test(backend, directory / "likeliest.bin");
+  GroupedExperts::Rows held = test.rowsOf(0);
+  uint64_t read = test.fileBytes(0, 8);
+  bool ok = test.runs(1, held);
+  const auto failed = [](const char *what) {
+    printf("streamed experts: %s FAIL\n", what);
+    return 1;
+  };
+  // The rows route experts 0 to 7, the last with 9.25; expert 8 has 9.24, expert 9 has 9.03.
+  GroupedExperts::Rows missing = test.rowsOf([](uint32_t, float *input) { input[0] = 1.0f, input[1] = 0.84f; });
+  ok = test.runs(0, missing) && ok;
+  read += test.fileBytes(0, 8) + test.fileBytes(8, 1);
+  if (!test.readsReach(read) || !ok) return failed("an expert that just misses a row's routes was not read ahead");
+  GroupedExperts::Rows next = test.rowsOf(1);
+  ok = test.runs(1, next);
+  read += test.fileBytes(9, 7);
+  if (!test.readsReach(read) || test.decode().prefetched != 1 || !ok)
+    return failed("another expert than the one that just misses a row's routes was read ahead");
+  // All rows but the last route expert 16, 0.08 above their last; that one routes experts 24 to 26, 0.48 above at most.
+  GroupedExperts::Rows clear = test.rowsOf([&](uint32_t row, float *input) {
+    input[0] = 1.0f;
+    row + 1 < test.plan.plan.rows() ? input[2] = 0.87f : input[3] = 0.95f;
+  });
+  ok = test.runs(0, clear);
+  read += test.fileBytes(16, 1) + test.fileBytes(24, 3) + test.fileBytes(24, 1);
+  if (!test.readsReach(read) || !ok) return failed("not one expert was read ahead");
+  next = test.rowsOf(3);
+  ok = test.runs(1, next);
+  if (test.decode().prefetched != 2 || !ok)
+    return failed("an expert that more rows barely route was read ahead before one that a row routes clearly");
+  printf("streamed experts: the expert guessed is the one that a row's scores put highest against its routes ok\n");
+  return 0;
+}
+
+// The scores of a block's rows put the next block's experts too high or too low alike in each cycle, which the store
+// learns: an expert guessed in vain each time falls behind one that is routed each time though its score just misses.
+int streamedLearnedGuesses(MetalBackend &backend, const std::filesystem::path &directory) {
+  GroupedExperts test(backend, directory / "learned-guesses.bin");
+  GroupedExperts::Rows held = test.rowsOf(0), routed = test.rowsOf(5);
+  // They route expert 32, 0.22 above their last, and expert 40 is 0.03 below it.
+  GroupedExperts::Rows misled = test.rowsOf([](uint32_t, float *input) {
+    input[0] = 1.0f, input[4] = 0.9f, input[5] = 0.875f;
+  });
+  bool ok = true;
+  // The expert read ahead for the second block's step, whose slots and guesses a release emptied.
+  const auto guessed = [&](uint32_t expert) {
+    test.store.release();
+    require(test.store.restore(splash::test::admitAll), "the store was not restored");
+    ok = test.runs(1, held) && ok;
+    uint64_t read = gReadBytes;
+    ok = test.runs(0, misled) && ok;
+    read += test.fileBytes(0, 6) + test.fileBytes(32, 2) + test.fileBytes(expert, 1);
+    ok = test.readsReach(read) && ok;
+    const uint64_t prefetched = test.decode().prefetched;
+    GroupedExperts::Rows next = test.rowsOf(expert / 8);
+    ok = test.runs(1, next) && ok;
+    return test.decode().prefetched == prefetched + 1;
+  };
+  const bool before = guessed(32);
+  for (uint32_t cycle = 0; cycle < 8; ++cycle) ok = test.runs(0, misled) && test.runs(1, routed) && ok;
+  const bool after = guessed(40);
+  printf("streamed experts: an expert guessed in vain falls behind one routed as often as its score just missed %s\n",
+         !ok       ? "but bits or reads differ FAIL"
+         : !before ? "but was not guessed first FAIL"
+         : !after  ? "but did not FAIL"
+                   : "ok");
+  return ok && before && after ? 0 : 1;
+}
+
+// Decode cycles of every block in one command, some of whose guesses come late, among all that takes the places, slots
+// or memory of the staged ones: prompt chunks, idle reads, shrinks and releases. Each step gives the resident experts'
+// bits, in a store of two sizes and in one of four, which has guests.
+int streamedGuessesAmongOthers(MetalBackend &backend, const MoeShape &shape, const std::filesystem::path &directory,
+                               std::span<const int> formats) {
+  std::mt19937 rng(263);
+  std::vector<Model> models;
+  for (const int format : formats) models.push_back(makeModel(backend, shape, format, true, rng));
+  std::vector<std::unique_ptr<ExpertFile>> files;
+  StreamedBlocks blocks;
+  uint64_t arena = kSpareBytes;
+  for (const Model &m : models) {
+    const ExpertFile &file =
+        *files.emplace_back(std::make_unique<ExpertFile>(m, directory / ("others-" + std::to_string(files.size()))));
+    blocks.blocks.insert(blocks.blocks.end(), file.blocks.blocks.begin(), file.blocks.blocks.end());
+    blocks.checks.push_back(file.blocks.checks.front());
+    arena += arenaBytes(m, shape.experts * 3 / 2);
+  }
+  ExpertStoreOptions options = storeOptions(arena, blocks, shape);
+  options.elasticChunkBytes = arenaBytes(models[0], shape.experts / 8);
+  ExpertStore store(backend, blocks, shape, options);
+  std::vector<BlockMoeWeights> streamed;
+  for (uint32_t block = 0; block < blocks.blocks.size(); ++block) {
+    streamed.push_back(models[block / 2].weights);
+    store.bind(block, streamed.back());
+  }
+  // All but the prompt chunks end every guess, so they come after these cycles, whose rows route alike and so miss
+  // little, filled the staging with wrong ones.
+  constexpr uint32_t kQuiet = 20;
+  uint32_t turn = 0;
+  int failures = 0;
+  const auto run = [&](const StepPlan &step) {
+    std::vector<Buffers> b(streamed.size());
+    std::vector<std::vector<uint16_t>> want;
+    CommandGraph graph;
+    for (uint32_t block = 0; block < streamed.size(); ++block) {
+      freshRows(backend, b[block], shape, rng);
+      if (turn < kQuiet && step.lanes) {
+        for (uint32_t row = 1; row < step.plan.rows(); ++row)
+          std::copy_n(b[block].input.begin(), shape.hiddenSize, b[block].input.begin() + row * shape.hiddenSize);
+        b[block].moe.input = bfloatBuffer(backend, b[block].input, "moe-input");
+      } else if (block && rng() % 2) {
+        // The rows that guessed the block's experts.
+        b[block].moe.input = b[block - 1].moe.input;
+      }
+      want.push_back(runWeights(backend, models[block / 2].weights, b[block], step));
+      allocate(backend, b[block], step.plan);
+      std::memset(b[block].moe.output.contents(), 0, b[block].moe.output.sizeBytes());
+      splash::test::addMoeStep(graph, b[block].moe, streamed[block], step.plan);
+    }
+    static_cast<void>(backend.submitCommandAsync(graph.command()).wait());
+    for (uint32_t block = 0; block < streamed.size(); ++block)
+      if (!std::equal(want[block].begin(), want[block].end(),
+                      static_cast<const uint16_t *>(b[block].moe.output.contents()))) {
+        printf("  guesses among others, block %u, %u rows: output differs from the resident experts' FAIL\n", block,
+               step.plan.rows());
+        ++failures;
+      }
+  };
+  for (; turn < 2 * kQuiet; ++turn) {
+    switch (turn < kQuiet ? turn % 7 == 6 ? 0 : 5 : rng() % 8) {
+    case 0: run(prefillStep(shape, turn < kQuiet || rng() % 2 ? kRaggedChunkRows : 64)); break;
+    case 1: static_cast<void>(store.fillFree()); break;
+    case 2: static_cast<void>(store.releaseAboveFloor()); break;
+    case 3: growToCap(store); break;
+    case 4:
+      store.release();
+      require(store.restore(splash::test::admitAll), "the store was not restored");
+      break;
+    default: break;
+    }
+    // The reads of one file's gates are held up in some cycles.
+    struct stat written {};
+    require(!stat(files[rng() % files.size()]->path.c_str(), &written), "the test's expert file is gone");
+    gHoldAfter = 0;
+    gHoldBefore = turn % 8 ? 0 : written.st_size / 8;
+    gHoldFile = written.st_ino;
+    run(decodeStep(shape, rng() % 4 ? 1 : 4));
+    gHoldFile = 0;
+  }
+  const uint64_t prefetched = store.stats().uses[1].prefetched;
+  failures += !prefetched || !store.stats().failure.empty();
+  printf("streamed experts of %zu sizes: decode cycles took %llu guesses among prompt chunks, idle reads, shrinks and "
+         "releases, bitwise the resident experts' %s\n",
+         formats.size(), (unsigned long long)prefetched, failures ? "FAIL" : "ok");
+  return failures;
+}
+
 } // namespace
 
 int main(int argc, const char *argv[]) {
@@ -2414,6 +2797,12 @@ int main(int argc, const char *argv[]) {
       failures += integerExpertsReadOnce(backend, directory.path());
       for (const auto &[rows, decode] : {std::pair{32u, false}, {32u, true}, {33u, false}, {257u, false}})
         failures += streamedLateReadAhead(backend, directory.path(), rows, decode);
+      failures += streamedKeptReadAhead(backend, directory.path());
+      failures += streamedGuesses(backend, directory.path());
+      failures += streamedLikeliest(backend, directory.path());
+      failures += streamedLearnedGuesses(backend, directory.path());
+      for (const std::vector<int> &formats : {std::vector<int>{Q5K, IQ2S}, {Q80, Q5K, IQ3S, IQ2S}})
+        failures += streamedGuessesAmongOthers(backend, kShapes[1], directory.path(), formats);
       if (failures) {
         std::cerr << "expert_store_test: " << failures << " failures\n";
         return 1;

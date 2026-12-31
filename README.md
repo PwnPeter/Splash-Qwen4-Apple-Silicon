@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  Metal 4-optimized fork of <strong>Splash</strong> for <strong>Qwen4 35B A3B</strong> on <strong>Apple Silicon</strong> (Apple9 M4 &amp; Apple10 M5), qualified live on a base <strong>16 GB Mac mini M4</strong> (10-core GPU, 120 GB/s) inside a strict <strong>10 GiB</strong> memory budget with <strong>0.0 MiB swap growth</strong> — hitting <strong>510.0 tok/s</strong> at 100K prefill (<strong>+6.7%</strong>, -13.2 s TTFT), <strong>56.3 tok/s</strong> single-user decode (<strong>+8.4%</strong>, <strong>65.5 tok/s</strong> peak, <strong>94.9 tok/s</strong> structured), <strong>3.88 s</strong> cold boot (<strong>-16.0%</strong>), active vision, and <strong>0/512</strong> bit-identical <code>EXACT_512</code> parity against a real 0-draft AR witness (<code>--no-draft</code>).
+  Metal 4-optimized fork of <strong>Splash</strong> for <strong>Qwen4 35B A3B</strong> on <strong>Apple Silicon</strong> (Apple9 M4 &amp; Apple10 M5), qualified live on a base <strong>16 GB Mac mini M4</strong> (10-core GPU, 120 GB/s) inside a strict <strong>10 GiB</strong> memory budget with <strong>0.0 MiB swap growth</strong> — hitting <strong>58.2 tok/s</strong> single-user decode (<strong>60.0 tok/s</strong> warm, <strong>66.8 tok/s</strong> peak, <strong>102.2 tok/s</strong> structured), <strong>33.7 tok/s</strong> at 100K context (<strong>+12.3%</strong> vs Stock), <strong>507.5 tok/s</strong> 100K prefill (<strong>+6.2%</strong>), <strong>3.36 s</strong> cold boot (<strong>-27.1%</strong>), active vision, and <strong>0/512</strong> bit-identical <code>EXACT_512</code> parity against a real 0-draft AR witness (<code>--no-draft</code>).
 </p>
 
 <p align="center">
   <a href="#benchmarks">Benchmarks</a> · <a href="#key-optimizations">Key Optimizations</a> · <a href="#quick-start">Quick Start</a> · <a href="#license--attribution">License &amp; Attribution</a>
 </p>
 
-<p align="center"><img src="assets/kpi_cards.svg" alt="Prompt 100K: 510.0 tok/s · Decode (1 user): 56.3 tok/s · Cold Boot: 3.88 s · 100K Context: 30.3 tok/s" width="100%"></p>
+<p align="center"><img src="assets/kpi_cards.svg" alt="Prompt 100K: 507.5 tok/s · Decode (1 user): 58.2 tok/s · Cold Boot: 3.36 s · 100K Context: 33.7 tok/s" width="100%"></p>
 <p align="center"><img src="assets/vs_stacks.svg" alt="Single-User Decode on Apple M4 16 GB (120 GB/s Only)" width="100%"></p>
 
 ---
@@ -21,33 +21,33 @@
 
 > **Every number below was measured live on an unmodified base 16 GB Mac mini M4** (`Mac16,10`, macOS 26.5.2, Metal 4):
 > - **Silicon & envelope:** Apple M4 (10-core CPU 4P+6E, 10-core GPU, **120 GB/s** unified memory, **16 GB** total UMA), stock thermal profile (`thermal_state = 0` nominal, no clock cap), strictly bounded to **`--max-memory 10G`** so macOS and background apps keep headroom with **0.0 MiB swap delta**. Larger-RAM or higher-bandwidth Macs (M4 Pro 273 GB/s, M4 Max 546 GB/s, M5) score proportionally higher.
-> - **Weights, vision & verification:** `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS` (read-only weights, SSD-streamed routed experts + 10.7 GiB PLE table) + matching DFlash-2 draft + **active Vision (`mmproj`, 860 MiB, 2/2 PASS)**, `--max-context 102400 --kv-format nvfp4 --state-format bf16`, Tools PASS, 100K Needle PASS, **0/512** real 0-draft AR (`--no-draft`) vs DFlash-2 parity, **595/595** engine tests, shader-validated `draft-attention`, **2,052/2,052** kernel memory checks, **9,253** golden kernel-selection groups, and **43/43** Python tests PASS (**0 skipped**).
+> - **Weights, vision & verification:** `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS` (read-only weights, SSD-streamed routed experts + 10.7 GiB PLE table) + matching DFlash-2 draft + **active Vision (`mmproj`, 860 MiB, 2/2 PASS)**, `--max-context 102400 --kv-format nvfp4 --state-format bf16`, Tools PASS, 100K Needle PASS, **0/512** real 0-draft AR (`--no-draft`) vs DFlash-2 parity, **595/595** engine tests, **69/69** Metal backend tests, shader-validated `expert-store`, `draft-attention`, and `gguf-preparation`, **2,052/2,052** kernel memory checks, **9,253** golden kernel-selection groups, and **43/43** Python tests PASS (**0 skipped**).
 
 ---
 
 ## Benchmarks
 
-### Splash v1.0.0 vs Stock Splash 1.9.3 (Apple M4 16 GB, 10 GiB Budget, 3-Run Median)
+### Splash v1.1.0 vs Stock Splash 1.9.3 (Apple M4 16 GB, 10 GiB Budget, 6-Run Median)
 
-| Task | Splash v1.0.0 | Stock 1.9.3 | Gain |
+| Task | Splash v1.1.0 | Stock 1.9.3 | Gain |
 | :--- | ---: | ---: | ---: |
-| Prompt 100K | **510.0 tok/s** | 477.8 tok/s | **+6.7%** |
-| Prompt Short (512) | 411.2 tok/s | **414.6 tok/s** | -0.8% |
-| Decode (1 user, short) | **56.3 tok/s** | 51.9 tok/s | **+8.4%** |
-| Decode Warm (1 user) | **57.4 tok/s** | 51.9 tok/s | **+10.6%** |
-| Decode 100K Context | **30.3 tok/s** | 30.0 tok/s | **+1.0%** |
-| Structured Table (`--no-draft` parity) | **94.9 tok/s** | — | **3.2× AR** |
-| JSON Array (`--no-draft` parity) | **72.6 tok/s** | — | **2.4× AR** |
-| Cold Boot to Ready | **3.88 s** | 4.61 s | **-16.0%** |
+| Prompt 100K | **507.5 tok/s** | 477.8 tok/s | **+6.2%** |
+| Prompt Short (512) | **426.4 tok/s** | 414.6 tok/s | **+2.8%** |
+| Decode (1 user, short) | **58.2 tok/s** | 51.9 tok/s | **+12.2%** |
+| Decode Warm (1 user) | **60.0 tok/s** | 51.9 tok/s | **+15.5%** |
+| Decode 100K Context | **33.7 tok/s** | 30.0 tok/s | **+12.3%** |
+| Structured Table (`--no-draft` parity) | **102.2 tok/s** | — | **3.3× AR** |
+| JSON Array (`--no-draft` parity) | **76.5 tok/s** | — | **2.5× AR** |
+| Cold Boot to Ready | **3.36 s** | 4.61 s | **-27.1%** |
 | Swap Delta / Thermal | **0.0 MiB · Nominal** | 0.0 MiB · Nominal | **0 swap** |
 
-<sub>*3 independent 5-repeat live runs on exact release build (`splash` `086281ef14…`, `splash.metallib` `2c0a465f95…`): short decode peaks at **65.5 tok/s**, 100K prefill peaks at **511.2 tok/s** (**-13.2 s** TTFT vs Stock 209.4 s), 100K decode peaks at **30.8 tok/s** (+2.6%). Single-lane concurrency (`C1`) is enforced by the MemoryGovernor on 16 GB UMA at 10 GiB cap. All parity runs pass **0/512** diffs (`AR == DFlash-2 all == DFlash-2 auto == Stock 1.9.3`).*</sub>
+<sub>*6 independent 5-repeat live runs (30 repeats total) on exact release build (`splash` `ab940f9bbd…`, `splash.metallib` `2c0a465f95…`): short decode peaks at **66.8 tok/s** (**67.6** server), 100K prefill holds **507.9 tok/s** cooled (**-12.5 s** TTFT vs Stock 209.4 s), 100K decode peaks at **34.2 tok/s** (+13.9%), deterministic 512-token DFlash-2 hits **50.7 tok/s** (**51.0** peak, +6.2% vs v1.0.0), and pure 0-draft AR runs at **30.7–30.9 tok/s**. Single-lane concurrency (`C1`) is enforced by the MemoryGovernor on 16 GB UMA at 10 GiB cap. All parity runs pass **0/512** diffs (`AR == DFlash-2 all == DFlash-2 auto == Stock 1.9.3`).*</sub>
 
 ### Same-Silicon Community Comparison (Apple M4 16 GB · 120 GB/s Only)
 
 | Stack (Apple M4 16 GB) | Format | Decode | Prefill & Swap |
 | :--- | :--- | ---: | :--- |
-| **Splash v1.0.0** (this repo) | UD-IQ2_XXS · DF2 · Vision | **56.3–94.9 tok/s** | **510.0** (100K) · **0.0 MiB** swap |
+| **Splash v1.1.0** (this repo) | UD-IQ2_XXS · DF2 · Vision | **58.2–102.2 tok/s** | **507.5** (100K) · **0.0 MiB** swap |
 | Stock Splash 1.9.3 (same Mac) | UD-IQ2_XXS · DF2 · Vision | 51.9 tok/s | 477.8 (100K) · 0.0 MiB swap |
 | Upstream Splash ([docs](https://github.com/incoai/splash/blob/main/docs/performance.md#smaller-ggufs-on-16-gb-macs)) | UD-Q2_K_XL · DF2 · Vision | 31–42 tok/s | ~503 (3.4K) · 29–39% experts |
 | llama.cpp b13007 ([report](https://blog.gethin.online/en/qwen4-35b-a3b-on-16gb-mac-mini/)) | UD-IQ2_XXS Metal | ~30.0 tok/s | 264 (14K) · **11.8 GB** swap |
@@ -60,11 +60,11 @@
 
 ## Key Optimizations
 
-- **Apple9 Prefill Roofline & Sparse NVFP4 Attention:** Adds gated MoE fragment prefill tiles (`moe_fragments.metal`, `Inputs=4`), optimal Apple9 whole/short row-group mixing (`KernelSelection.cpp`), `KV_BLOCK_2` own-blocks sparse prefill above 8K tokens (`sparse_row_attention.metal`), and `<= 16 KiB` sharded `block_indexer` with `float4` stores and 32× bin-0 `radix_select` — lifting 100K prefill **+6.7%** to **510.0 tok/s** (-13.2 s TTFT).
-- **Zero-ULP Decode Kernels:** Fuses HyperConnection RMS norm + Table16 preparation (`hyper_connection.metal`, eliminating 81 dispatches per step), adds software-pipelined ping-pong Q8_0 decode linear (`linear_gguf_sgmatrix.metal`), C1 SIMD `simd_sum` sampling (`sampling.metal`), and specialized `IQ4_XS`/`Q4_K`/`Q5_K`/`Q6_K`/`Q3_K`/`Q2_K`/`IQ3_S`/`IQ2` GGUF repack + `IQ3_S` INT8 MoE kernels while preserving bit-identical `draft.metal` parity.
-- **Zero-Swap SSD Streaming & UMA Ceiling:** Honors explicit `--max-memory` overrides above the safe 8/10 GiB low-RAM UMA auto-default (`RuntimeResources.hpp`), pairs scan-aware ARC `ExpertStore` with allocation-free plan reuse, single-mutex batch-retired `SparseRowStore` PLE hints with ascending LBA sort, bounded `SsdReaders` wakeups, and `MemoryGovernor` soft-warning hardening — cutting cold boot **-16.0%** to **3.88 s** with **0.0 MiB** swap growth.
-- **Real 0-Draft AR Witness & Verification:** Introduces `--no-draft` / `--verify-rows one` for true zero-speculation autoregressive execution alongside `dev/benchmarks/exact_512.py`, verifying **0/512** bit-identical parity between AR and DFlash-2 while keeping Vision (`mmproj`) 100% active.
-- **Apple9 & Apple10 Unified Support:** Preserves Apple10 M5 16-simdgroup wide GDN decode (`gdn_sg16`) and Neural Accelerator `IQ3_S` INT8 MoE paths alongside Apple9 M4 kernels, all enabled by default with zero skipped tests.
+- **Adaptive Multi-Guess SSD Read-Ahead & Staging Retention (`ExpertStore.cpp`):** Retains completed unused decode read-ahead experts across cycles inside the existing staging buffer (**0 extra RAM**), adapts decode lookahead **1→4 experts** via AIMD pacing with multi-expert in-flight overlap, switches uncached `F_NOCACHE` reads to **4 KiB APFS blocks** (eliminating 16 KiB padding waste), and ranks next-block decode guesses by full **router score margin + online per-expert bias tracking** — doubling prefetched expert hits (**2.0×**) and boosting 100K decode to **33.7 tok/s** (**+12.3%**) and warm chat decode to **60.0 tok/s** (**+15.5%**).
+- **Lock-Free Metal Host-Step Handoff & Sub-3.4 s Cold Boot (`MetalBackend.mm`, `GgufFile.cpp`, `GgufPreparation.cpp`, `WeightImages.cpp`, `Runtime.cpp`):** Batches ARM64 `yield` polls in `HostStepRunner::reached`, reuses encoder residency/pipeline scratch with resource-table caching, widens GGUF header reads to 4 MiB with inline skipping, packs GGUF GPU repack staging into 32 MiB batches, parallelizes `WeightImages` zero-fill, and uses a 64-token cycling warmup for streamed PLE tables — cutting cold boot **-27.1%** vs Stock to **3.36 s**.
+- **Apple9 Prefill Roofline & Sparse NVFP4 Attention:** Adds gated MoE fragment prefill tiles (`moe_fragments.metal`, `Inputs=4`), optimal Apple9 whole/short row-group mixing (`KernelSelection.cpp`), `KV_BLOCK_2` own-blocks sparse prefill above 8K tokens (`sparse_row_attention.metal`), and `<= 16 KiB` sharded `block_indexer` with `float4` stores and 32× bin-0 `radix_select` — lifting 100K prefill **+6.2%** to **507.5 tok/s** and short prefill **+2.8%** to **426.4 tok/s**.
+- **Zero-ULP Decode Kernels:** Fuses HyperConnection RMS norm + Table16 preparation (`hyper_connection.metal`, eliminating 81 dispatches per step), adds software-pipelined ping-pong Q8_0 decode linear (`linear_gguf_sgmatrix.metal`), C1 SIMD `simd_sum` sampling (`sampling.metal`), and specialized GGUF repack + `IQ3_S` INT8 MoE kernels while preserving bit-identical `draft.metal` parity.
+- **Zero-Swap UMA Ceiling, Real 0-Draft AR Witness & Apple10 Support:** Honors explicit `--max-memory` overrides above the safe 8/10 GiB low-RAM UMA auto-default (`RuntimeResources.hpp`), pairs single-mutex batch-retired `SparseRowStore` PLE hints with ascending LBA sort and bounded `SsdReaders` wakeups, verifies **0/512** bit-identical parity via `--no-draft` / `dev/benchmarks/exact_512.py` with Vision 100% active, and preserves Apple10 M5 wide-decode `gdn_sg16` and Neural Accelerator paths.
 
 ---
 
