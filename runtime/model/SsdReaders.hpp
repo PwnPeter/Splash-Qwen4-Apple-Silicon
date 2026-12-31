@@ -34,6 +34,11 @@ public:
     [[nodiscard]] size_t taken() const noexcept { return limit_.load(std::memory_order_acquire); }
     // After its last try.
     [[nodiscard]] bool ended(size_t index) const noexcept { return ends_[index].load(std::memory_order_acquire); }
+    // True once every task taken before halt() (or all tasks, when unhalted and without an ended callback) has finished.
+    [[nodiscard]] bool finished() const noexcept {
+      const size_t limit = limit_.load(std::memory_order_acquire);
+      return done_.load(std::memory_order_acquire) == limit && (limit < count_ || !ended_);
+    }
     // Until it ended, for a task that a reader took.
     void wait(size_t index) const noexcept { ends_[index].wait(false, std::memory_order_acquire); }
     // Failed twice; call once it ended.

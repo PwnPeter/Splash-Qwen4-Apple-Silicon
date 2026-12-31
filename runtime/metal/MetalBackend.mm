@@ -471,9 +471,11 @@ struct BackendAsyncState {
     uint64_t nextSequence = 0;
     uint64_t activeSequence = 0;
     size_t activeDispatchCount = 0;
-    // The host progress last observed, under gateMutex: tells a step awaiting pickup from one doing work.
+    // The host progress last observed (lock-free atomics updated by HostStepRunner; synced into watchdog under gateMutex).
     size_t activeHostSteps = 0;
-    uint64_t lastPickup = 0, lastReturn = 0;
+    std::atomic<uint64_t> progressSequence{0};
+    std::atomic<uint64_t> lastPickup{0}, lastReturn{0};
+    std::atomic<double> lastProgressSeconds{0.0};
     __weak id<MTLCommandBuffer> activeCommand = nil;
     std::function<void(id<MTLCommandBuffer>)> activeCompletion;
     CommandWatchdog commandWatchdog;
@@ -520,7 +522,10 @@ struct BackendAsyncState {
         }
         activeSequence = ++nextSequence;
         // The runner may take a step up before commitSubmission.
-        lastPickup = lastReturn = 0;
+        lastPickup.store(0, std::memory_order_relaxed);
+        lastReturn.store(0, std::memory_order_relaxed);
+        lastProgressSeconds.store(0.0, std::memory_order_relaxed);
+        progressSequence.store(activeSequence, std::memory_order_release);
         return activeSequence;
     }
 
@@ -541,6 +546,7 @@ struct BackendAsyncState {
         std::lock_guard lock(gateMutex);
         commandWatchdog.complete(sequence);
         if (activeSequence == sequence) {
+            progressSequence.store(0, std::memory_order_release);
             activeSequence = 0;
             activeCommand = nil;
             activeCompletion = {};
@@ -553,10 +559,9 @@ struct BackendAsyncState {
     }
 
     void progressSubmission(uint64_t sequence, double nowSeconds, uint64_t step, bool returned) noexcept {
-        std::lock_guard lock(gateMutex);
-        if (activeSequence != sequence) return;
-        (returned ? lastReturn : lastPickup) = step;
-        commandWatchdog.progress(sequence, nowSeconds);
+        if (progressSequence.load(std::memory_order_acquire) != sequence) return;
+        (returned ? lastReturn : lastPickup).store(step, std::memory_order_relaxed);
+        lastProgressSeconds.store(nowSeconds, std::memory_order_release);
     }
 
     // True when the backend gave up on a command past its timeout. Completes a terminal command whose callback is late.
@@ -565,6 +570,10 @@ struct BackendAsyncState {
         std::function<void(id<MTLCommandBuffer>)> complete;
         {
             std::lock_guard lock(gateMutex);
+            if (activeSequence && progressSequence.load(std::memory_order_acquire) == activeSequence) {
+                const double progressed = lastProgressSeconds.load(std::memory_order_acquire);
+                if (progressed > 0.0) commandWatchdog.progress(activeSequence, progressed);
+            }
             if (!commandWatchdog.expired(awakeSeconds())) return false;
             command = activeCommand;
             const auto status = command ? command.status
@@ -577,6 +586,8 @@ struct BackendAsyncState {
                 // Waits that must not throw run this too: the reason drops its details when they cannot be formatted.
                 std::string reason = "Metal command completion timed out";
                 try {
+                    const uint64_t pickup = lastPickup.load(std::memory_order_relaxed);
+                    const uint64_t ret = lastReturn.load(std::memory_order_relaxed);
                     std::ostringstream message;
                     message << reason << " after "
                             << commandWatchdog.timeoutSeconds()
@@ -585,11 +596,11 @@ struct BackendAsyncState {
                                                        : "unavailable")
                             << ", dispatches=" << activeDispatchCount;
                     if (activeHostSteps)
-                        message << ", host_steps=" << activeHostSteps << ", last_pickup=" << lastPickup
-                                << ", last_return=" << lastReturn;
+                        message << ", host_steps=" << activeHostSteps << ", last_pickup=" << pickup
+                                << ", last_return=" << ret;
                     message << ')';
                     // The read may be another command's: this only shows that a step of the command has not returned.
-                    if (lastPickup && lastReturn < activeHostSteps)
+                    if (pickup && ret < activeHostSteps)
                         message << ReadsInFlight::describeOldest(commandWatchdog.timeoutSeconds() / 2);
                     reason = message.str();
                 } catch (const std::bad_alloc &) {
@@ -791,8 +802,8 @@ public:
     }
 
 private:
-    // Longer than the GPU work between two decode steps, so that those are taken up without blocking on the event.
-    static constexpr auto kHostStepSpin = std::chrono::milliseconds(5);
+    // Longer than the GPU work between two decode steps (including 100K context layers), so steps are picked up without IPC sleep.
+    static constexpr auto kHostStepSpin = std::chrono::milliseconds(12);
     // How often a blocked runner looks whether it is stopping.
     static constexpr uint64_t kStopCheckMilliseconds = 10;
 
@@ -831,6 +842,7 @@ private:
                 HostSteps::Step &step = *queued.step;
                 id<MTLCommandBuffer> before = step.before, besideBefore = step.besideBefore;
                 bool worked = false;
+                double pickup = 0.0;
                 std::optional<double> returned;
                 // A halted command's step still waits for the work before it, which the event's value then follows.
                 const bool ready = before && reached(steps.readyEvent, step.ready, before) &&
@@ -839,7 +851,7 @@ private:
                 // The step's spin waits for this signal, which a failed buffer never raises and a late one may lower.
                 if (step.release && !ready) steps.readyEvent.signaledValue = step.ready;
                 if (ready && !steps.halted) {
-                    const double pickup = awakeSeconds();
+                    pickup = awakeSeconds();
                     steps.backend->progressSubmission(steps.sequence, pickup, step.ready, false);
                     try {
                         step.work();
@@ -848,16 +860,17 @@ private:
                         steps.fail("host step failed: " + handledError());
                     }
                     returned = awakeSeconds();
-                    steps.ran(step, pickup, *returned);
                 } else if (stopping_) {
                     steps.fail("host step not run: the backend stopped");
                 }
                 if (!worked) steps.halted = true;
-                // Commit the work after the step while the spin still keeps the GPU awake.
+                // Commit the work after the step while the spin still keeps the GPU awake, then release before bookkeeping.
                 steps.stepReturned(step.ready);
                 if (step.release) release(steps.releases, *step.release);
-                // The step's return moves the deadline once the GPU went on.
-                if (returned) steps.backend->progressSubmission(steps.sequence, *returned, step.ready, true);
+                if (returned) {
+                    steps.ran(step, pickup, *returned);
+                    steps.backend->progressSubmission(steps.sequence, *returned, step.ready, true);
+                }
                 if (worked && step.then) {
                     try {
                         step.then();

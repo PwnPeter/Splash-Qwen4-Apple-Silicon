@@ -91,6 +91,14 @@ inline void dequant32(typename F::Payload w, typename F::Meta meta, ushort j, th
     *((threadgroup half4 *)(dst + 4 * c)) = lo; *((threadgroup half4 *)(dst + 16 + 4 * c)) = hi;
   });
 }
+// The group's first 16 elements or, for part 1, its last.
+template <class F>
+inline void dequant16(typename F::Payload w, typename F::Meta meta, ushort j, threadgroup half2 *tl, ushort part,
+                      threadgroup half *dst) {
+  dequant32_chunks<F>(w, meta, j, tl, [&](ushort c, half4 lo, half4 hi) __attribute__((always_inline)) {
+    *((threadgroup half4 *)(dst + 4 * c)) = part ? hi : lo;
+  });
+}
 
 // Whether other threadgroups of the dispatch write the tile's input rows. Such rows may only be loaded through
 // coherent(device) pointers, never as an MPP tensor, whose sources exclude them.

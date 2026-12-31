@@ -1,4 +1,5 @@
-// GGUF MoE expert passes on the staged tile and the matrix tile (ops::selectMoe picks).
+// GGUF MoE expert passes on the staged tile, whose 8-row ones are fragment tiles, and the matrix tile (ops::selectMoe
+// picks).
 #pragma clang fp reassociate(off)
 #include "metal/kernels/common/clamped_square.h"
 #include "metal/kernels/common/moe_formats.h"
@@ -35,7 +36,7 @@ kernel void moe_expert_gguf_down(device bfloat *input [[buffer(0)]], device cons
                                  uint2 group [[threadgroup_position_in_grid]],
                                  uint simd_lane [[thread_index_in_simdgroup]],
                                  uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  alignas(16) threadgroup half stage[kStagedStages]; threadgroup half2 tl[kQuantPairTableEntries];
+  alignas(16) threadgroup half stage[kMoeStages<Rows>]; threadgroup half2 tl[kQuantPairTableEntries];
   moe_gguf_expert_tile<Rows, Shared, 2>(input, tiles, tile_count, sw0, sw1, smeta, slots, expert_scales, p, chunks,
                                         group, simd_lane, simd_group, stage, tl,
                                         [&](ulong o, float v) { output[o] = bfloat(v); }, moe_formats<2>(),
@@ -221,7 +222,7 @@ kernel void moe_expert_gguf_up(device bfloat *input [[buffer(0)]], device const 
                                uint2 group [[threadgroup_position_in_grid]],
                                uint simd_lane [[thread_index_in_simdgroup]],
                                uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  alignas(16) threadgroup half stage[kStagedStages]; threadgroup half2 tl[kQuantPairTableEntries];
+  alignas(16) threadgroup half stage[kMoeStages<Rows>]; threadgroup half2 tl[kQuantPairTableEntries];
   moe_gguf_expert_tile<Rows, 0, 1, false, Activation>(input, tiles, tile_count, nullptr, nullptr, nullptr, slots,
                                                       expert_scales, p.up, chunks, group, simd_lane, simd_group, stage,
                                                       tl, [&](ulong o, float v) { output[o] = bfloat(v); },
@@ -421,8 +422,8 @@ inline void moe_gate_up_column(RowAt row_at, uint rows, uint K, MoeGateUpWeights
           Activation::value(float(bfloat(sums[row] * w.scale)), float(gate[row * GGUF_COLUMN_COLUMNS + lane])));
 }
 
-// Threadgroup (x, y)'s tile of the gate/up pass: simdgroup 0 the gate, 1 the up, on the same 32 columns. Each parks
-// bf16 sums in its stage and the up writes the activation, bitwise as separate passes would.
+// Threadgroup (x, y)'s tile of the gate/up pass: simdgroup 0 the gate, 1 the up, on the same 32 columns. Sums wait in
+// the stages as bf16 and the up writes the activation, bitwise as separate passes would.
 template <ushort Rows, ushort Tables, uint Shared, class Activation, class Output>
 inline void moe_gguf_gate_up_tile(device bfloat *input, device const MoeTileDescriptor *tiles,
                                   device const uint *tile_count, device uchar *gsw0, device uchar *gsw1,
@@ -445,7 +446,7 @@ inline void moe_gguf_gate_up_tile(device bfloat *input, device const MoeTileDesc
   };
   const ulong out = ulong(tile.first_row) * N;
   const uint origin = group.x * GGUF_STAGED_COLUMNS;
-  threadgroup half *my = stage + simd_group * kStagedSimdgroupStage;
+  threadgroup half *my = stage + simd_group * kMoeSimdgroupStage<Rows>;
   threadgroup bfloat *gate = reinterpret_cast<threadgroup bfloat *>(stage);
   if (kMoeColumnTiles && moe_column_tile(tiles, t)) {
     const auto row_at = [input, input_row, K](uint row) { return input + ulong(input_row(row)) * K; };
@@ -453,27 +454,38 @@ inline void moe_gguf_gate_up_tile(device bfloat *input, device const MoeTileDesc
                                           out + origin + simd_lane, N);
     return;
   }
-  // With rows in place, one 8-row matmul runs all the step's rows and the up stores its routes' ones.
-  device bfloat *x = input + (p.input_rows ? 0 : ulong(tile.first_row) * K);
-  const auto at = [&](uint row) { return p.input_rows ? input_row(row) : row; };
-  const auto run = [&](auto rows) {
-    constexpr ushort R = decltype(rows)::value;
-    static_assert(R * GGUF_STAGED_COLUMNS * sizeof(bfloat) <= kStagedSimdgroupStage * sizeof(half),
-                  "the gate fits a stage");
+  if constexpr (Rows == 8) {
+    MoeFragmentInputs<Rows> inputs;
+    auto acc = moe_fragment_tile(tile.rows, K, simd_lane, input_row, inputs);
     moe_formats<4>()(w.segment.format, [&](auto f) {
-      moe_gate_up_staged<decltype(f), R>(x, w.segment, w.scale, K, origin, my, w.table, simd_lane);
+      moe_fragment_steps<decltype(f)>(input, inputs, w.segment, K, origin, my, w.table, simd_lane, acc);
     });
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (up) {
-      // The gate's stage, as parked, is `gate`.
-      threadgroup bfloat *park = reinterpret_cast<threadgroup bfloat *>(my);
-      for (uint row = 0; row < tile.rows; ++row)
-        output[out + ulong(row) * N + origin + simd_lane] = bfloat(Activation::value(
-            float(park[at(row) * GGUF_STAGED_COLUMNS + simd_lane]),
-            float(gate[at(row) * GGUF_STAGED_COLUMNS + simd_lane])));
-    }
-  };
-  moe_live_rows<Rows>(p.input_rows ? p.input_rows : tile.rows, run);
+    moe_fragment_activation<Activation>(acc, tile.rows, w.scale, up, gate, [&](uint row, uint column, bfloat v) {
+      output[out + ulong(row) * N + origin + column] = v;
+    });
+  } else {
+    // With rows in place, one 8-row matmul runs all the step's rows and the up stores its routes' ones.
+    device bfloat *x = input + (p.input_rows ? 0 : ulong(tile.first_row) * K);
+    const auto at = [&](uint row) { return p.input_rows ? input_row(row) : row; };
+    const auto run = [&](auto rows) {
+      constexpr ushort R = decltype(rows)::value;
+      static_assert(R * GGUF_STAGED_COLUMNS * sizeof(bfloat) <= kStagedSimdgroupStage * sizeof(half),
+                    "the gate fits a stage");
+      moe_formats<4>()(w.segment.format, [&](auto f) {
+        moe_gate_up_staged<decltype(f), R>(x, w.segment, w.scale, K, origin, my, w.table, simd_lane);
+      });
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      if (up) {
+        // The gate's stage, as parked, is `gate`.
+        threadgroup bfloat *park = reinterpret_cast<threadgroup bfloat *>(my);
+        for (uint row = 0; row < tile.rows; ++row)
+          output[out + ulong(row) * N + origin + simd_lane] = bfloat(Activation::value(
+              float(park[at(row) * GGUF_STAGED_COLUMNS + simd_lane]),
+              float(gate[at(row) * GGUF_STAGED_COLUMNS + simd_lane])));
+      }
+    };
+    moe_live_rows<Rows>(p.input_rows ? p.input_rows : tile.rows, run);
+  }
 }
 template <ushort Rows, ushort Tables, uint Shared, class Activation>
 kernel void moe_expert_gguf_gate_up(device bfloat *input [[buffer(0)]],
@@ -490,7 +502,7 @@ kernel void moe_expert_gguf_gate_up(device bfloat *input [[buffer(0)]],
                                     uint2 group [[threadgroup_position_in_grid]],
                                     uint simd_lane [[thread_index_in_simdgroup]],
                                     uint simd_group [[simdgroup_index_in_threadgroup]]) {
-  alignas(16) threadgroup half stage[kStagedStages]; threadgroup half2 tl[Tables * kQuantPairTableEntries];
+  alignas(16) threadgroup half stage[kMoeStages<Rows>]; threadgroup half2 tl[Tables * kQuantPairTableEntries];
   moe_gguf_gate_up_tile<Rows, Tables, Shared, Activation>(input, tiles, tile_count, gsw0, gsw1, gsmeta, usw0, usw1,
                                                           usmeta, output, slots, expert_scales, grouped_routes, p,
                                                           chunks, group, simd_lane, simd_group, stage, tl);
@@ -619,7 +631,7 @@ kernel void moe_expert_gguf_chained(
     uint i [[threadgroup_position_in_grid]], uint thread_index [[thread_index_in_threadgroup]],
     uint simd_lane [[thread_index_in_simdgroup]], uint simd_group [[simdgroup_index_in_threadgroup]]) {
   static_assert(kCoherentInput<decltype(intermediate)>, "threadgroups of one dispatch share coherent intermediates");
-  alignas(16) threadgroup half stage[Matrix ? kMoeMatrixStage : kStagedStages];
+  alignas(16) threadgroup half stage[Matrix ? kMoeMatrixStage : kMoeStages<Rows>];
   threadgroup half2 tl[Tables * kQuantPairTableEntries];
   threadgroup uint arrival[1], marks[MOE_CHAINED_MAX_DOWN_COLUMNS];
   const uint G = p.gate_up.output_size / GGUF_STAGED_COLUMNS, D = p.down.output_size / GGUF_TILE_COLUMNS;

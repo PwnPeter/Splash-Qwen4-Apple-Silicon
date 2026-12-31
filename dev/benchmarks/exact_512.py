@@ -17,6 +17,25 @@ from server.runtime import GenerationRequest, MultiplexedRuntime
 
 TOKENS = 512
 BUDGET = 8 << 30
+
+
+def parse_memory_bytes(spec):
+    if isinstance(spec, int):
+        if spec <= 0:
+            raise ValueError(f"invalid memory budget: {spec}")
+        return spec
+    text = str(spec).strip().upper()
+    suffixes = (("GIB", 1 << 30), ("GB", 1 << 30), ("G", 1 << 30), ("MIB", 1 << 20), ("MB", 1 << 20), ("M", 1 << 20))
+    for suffix, unit in suffixes:
+        if text.endswith(suffix):
+            value = float(text[: -len(suffix)].strip())
+            if value <= 0:
+                raise ValueError(f"invalid memory budget: {spec}")
+            return int(value * unit)
+    value = int(text)
+    if value <= 0:
+        raise ValueError(f"invalid memory budget: {spec}")
+    return value
 PROMPTS = {
     "code_py": "Write Python implementations and tests for 40 sorting algorithms.",
     "prose_tech": "Write a numbered 80-part technical specification for a 64-bit RISC pipeline.",
@@ -78,23 +97,23 @@ def capture(engine, mode, prompt, salt):
     }
 
 
-def checked_status(engine):
+def checked_status(engine, max_memory=BUDGET):
     status = json.loads(engine.status().json)
     budget = status["memory_plan"]["budget"]
     if not status["ready"] or status["memory_pressure"] != "normal":
         raise ValueError("engine unready or under memory pressure")
     peak = status["memory_actual"]["peak_bytes"]
-    if not 0 < peak <= budget["hard_budget_bytes"] <= BUDGET:
+    if not 0 < peak <= budget["hard_budget_bytes"] <= max_memory:
         raise ValueError("invalid or exceeded memory budget")
     host = status["memory_governor"]["host_telemetry"]
-    if not host or not 0 < host["phys_footprint_bytes"] <= BUDGET:
+    if not host or not 0 < host["phys_footprint_bytes"] <= max_memory:
         raise ValueError("missing or excessive engine footprint")
     if not budget["vision_weights_bytes"]:
         raise ValueError("vision weights missing")
     return status
 
 
-def run(model, prompts, binary, mtp_binary=None):
+def run(model, prompts, binary, mtp_binary=None, budget=BUDGET):
     modes = [
         ("ar", binary, ["--no-draft"]),
         ("dflash2_all", binary, ["--verify-rows", "all"]),
@@ -111,7 +130,7 @@ def run(model, prompts, binary, mtp_binary=None):
             "serve-native",
             str(model),
             "4096",
-            str(BUDGET),
+            str(budget),
             "0",
             "--max-concurrent-requests",
             "1",
@@ -128,7 +147,7 @@ def run(model, prompts, binary, mtp_binary=None):
         with closing(MultiplexedRuntime(command)) as engine:
             if not engine.wait_ready():
                 raise RuntimeError(f"{mode} did not start")
-            status = checked_status(engine)
+            status = checked_status(engine, budget)
             if mode == "mtp":
                 if status.get("draft_mode") != "mtp" or status["verify_rows"] in (
                     "one",
@@ -165,7 +184,7 @@ def run(model, prompts, binary, mtp_binary=None):
             result = report[mode] = {"identity": identity, "prompts": {}}
             for salt, (name, prompt) in enumerate(prompts.items(), 1):
                 ids, sample = capture(engine, mode, prompt, salt)
-                after = checked_status(engine)
+                after = checked_status(engine, budget)
                 sample["metal_peak_bytes"] = after["memory_actual"]["peak_bytes"]
                 sample["footprint_bytes"] = after["memory_governor"]["host_telemetry"][
                     "phys_footprint_bytes"
@@ -196,6 +215,11 @@ def main():
     parser.add_argument(
         "--mtp-binary", type=Path, help="native peer reporting draft_mode=mtp"
     )
+    parser.add_argument(
+        "--max-memory",
+        default="8G",
+        help="engine memory budget in bytes or G/M suffix (default: 8G; e.g. 10G for 100K runs)",
+    )
     args = parser.parse_args()
     if (
         subprocess.check_output(
@@ -208,7 +232,7 @@ def main():
     prompts = {
         name: chat_prompts.render(tokenizer, text) for name, text in PROMPTS.items()
     }
-    report = run(args.model, prompts, args.binary, args.mtp_binary)
+    report = run(args.model, prompts, args.binary, args.mtp_binary, budget=parse_memory_bytes(args.max_memory))
     print(json.dumps(report, indent=2))
     if count := differences(report):
         raise SystemExit(f"EXACT_512 failed with {count} token differences")

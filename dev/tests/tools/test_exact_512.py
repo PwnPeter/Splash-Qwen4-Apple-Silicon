@@ -190,3 +190,26 @@ class Exact512(unittest.TestCase):
                     sample["token_sha256"],
                     report["ar"]["prompts"][name]["token_sha256"],
                 )
+
+    def test_max_memory_override(self):
+        self.assertEqual(exact.BUDGET, 8 << 30)
+        self.assertEqual(exact.parse_memory_bytes("10G"), 10 << 30)
+        self.assertEqual(exact.parse_memory_bytes("8GiB"), 8 << 30)
+        self.assertEqual(exact.parse_memory_bytes(str(8 << 30)), 8 << 30)
+        with self.assertRaises(ValueError):
+            exact.parse_memory_bytes("0G")
+        seen = []
+
+        def start(command):
+            peer = Peer(command)
+            custom = 8 << 30
+            peer.status_fields["memory_actual"]["peak_bytes"] = custom
+            peer.status_fields["memory_governor"]["host_telemetry"]["phys_footprint_bytes"] = custom
+            peer.status_fields["memory_plan"]["budget"]["hard_budget_bytes"] = custom
+            seen.append(command)
+            return peer
+
+        prompts = {name: [42, i] for i, name in enumerate(exact.PROMPTS)}
+        with patch.object(exact, "MultiplexedRuntime", start):
+            exact.run("model", prompts, "splash", budget=8 << 30)
+        self.assertTrue(all(cmd[4] == str(8 << 30) for cmd in seen))

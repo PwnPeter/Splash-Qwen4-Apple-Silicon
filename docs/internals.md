@@ -590,9 +590,10 @@ rows in place, each row through its route. That needs no copy of the routed
 rows, which took 75 MB of scratch for a chunk of 2,048 rows of the 35B instead
 of 2. On Apple9 a prompt chunk of more than 32 rows reads them in place as well,
 and multiplies 8 x 8 blocks over weights staged once a tile
-(`kernels/prefill/moe_fragments.metal`), with the staged tile's bits. The other
-steps on Apple9, and oQh experts, run on the staged tile, over rows gathered by
-expert, except that a small step reads them in place too.
+(`kernels/prefill/moe_fragments.metal`), with the staged tile's bits. The 8-row
+tiles of smaller steps multiply such blocks too. The other steps on Apple9, and
+oQh experts, run on the staged tile. These all gather their rows by expert,
+except that a small step reads them in place too.
 
 Beside the sums of 32 rows, a lane of the matrix tile is faster the fewer values
 it holds. So there it looks a group of the IQ1, IQ2 and IQ3_XXS formats up twice,

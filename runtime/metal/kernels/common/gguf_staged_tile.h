@@ -213,6 +213,9 @@ template <class F> struct StagedColumn {
   template <bool Wide = false> void stage(uint step, threadgroup half2 *tl, threadgroup half *stage, uint lane) thread {
     dequant32<F, Wide>(packed, hdr, step % F::MetaGroups, tl, stage + lane * GGUF_STAGED_STEP);
   }
+  void stage_half(uint step, ushort part, threadgroup half2 *tl, threadgroup half *stage, uint lane) thread {
+    dequant16<F>(packed, hdr, step % F::MetaGroups, tl, part, stage + lane * (GGUF_STAGED_STEP / 2));
+  }
   // `next`'s meta unit is loaded only when it enters a new one.
   void load(uint step, uint next) thread {
     packed = F::load(w0 + ulong(next) * QUANT_TILE_ROWS * F::P0, w1 + ulong(next) * QUANT_TILE_ROWS * F::P1);

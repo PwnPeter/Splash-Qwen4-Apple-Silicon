@@ -335,6 +335,8 @@ struct ExpertStore::Impl {
   // The readers write into this store's memory.
   ~Impl() {
     if (ahead.batch) readers->stop(*ahead.batch);
+    for (Ahead &old : retiring)
+      if (old.batch) readers->stop(*old.batch);
   }
 
   // Round `round` of `rounds` of a block's load.
@@ -405,14 +407,16 @@ struct ExpertStore::Impl {
   void readPiece(const Group &group, const Piece &piece, bool cached = false) const;
   void stage(uint32_t block, uint32_t capacity, uint32_t room, ExpertStoreStats::Use &use, bool decode);
   std::span<const uint32_t> likelyExperts(uint32_t block, const RoutedRows &routed, bool decode);
+  struct Ahead;
   void startAhead();
-  bool countAhead(size_t group, size_t from, size_t to);
-  void keep(const Group &group) {
-    if (ahead.guesses) kept[group.place] = {group, serial};
-  }
+  bool countAhead(Ahead &entry, size_t group, size_t from, size_t to);
+  void keep(const Ahead &entry, const Group &group);
   void paceGuesses() noexcept;
   [[nodiscard]] uint32_t guessPlace() const noexcept;
+  void retireEntry(Ahead &entry);
   void retireAhead();
+  void sweepRetiring();
+  void drainRetiring();
   void evict(Size &size, uint32_t slot);
   void abandon();
   void fill();
@@ -474,10 +478,11 @@ struct ExpertStore::Impl {
   uint32_t judged = kNoSlot;
   std::vector<uint32_t> predictionOrder;
   // A read-ahead, one expert a group, on the readers until halted (stage) or retired (retireAhead);
-  // `plan` is the one the step's `then` starts.
+  // `plan` is the one the step's `then` starts. Halted decode batches still finishing in-flight SSD reads
+  // move into `retiring` so `startAhead` never stalls HostStepRunner waiting for cancelled reads.
   struct Ahead final {
     uint32_t block = kNoSlot;
-    Reads reads;
+    std::shared_ptr<Reads> reads;
     std::shared_ptr<SsdReaders::Batch> batch;
     ExpertStoreStats::Use *use = nullptr;
     uint32_t room = 0; // the places it may fill, from the first on
@@ -485,6 +490,7 @@ struct ExpertStore::Impl {
     size_t whole = 0; // experts counted as read whole
     bool guesses = false; // a cycle's, which stay staged (Kept)
   } ahead;
+  std::vector<Ahead> retiring;
   // By place: an expert read ahead whole that no load routed yet, as of load `since` (0 for none). A cycle fills few
   // places, so that such a guess stays staged for a later one.
   struct Kept final {
@@ -694,8 +700,9 @@ void ExpertStore::Impl::readPiece(const Group &group, const Piece &piece, bool c
 void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, ExpertStoreStats::Use &use,
                               bool decode) {
   std::ranges::fill(taken, uint8_t{0});
+  sweepRetiring();
   // load() has already zeroed the indirect dispatch and cleared staged. No reader owns a place here.
-  if (decode && pending.empty() && !ahead.batch && !decodeFiles) return;
+  if (decode && pending.empty() && !ahead.batch && retiring.empty() && !decodeFiles) return;
   now.groups.clear();
   now.pieces.clear();
   auto *jobSlots = static_cast<uint32_t *>(jobs.contents());
@@ -708,8 +715,35 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
     staged.push_back({expert, jobSlots[job]});
     waiting[expert] = 0;
   };
+  // Protect any staging places still being written by halted retiring decode read-aheads.
+  // If a retiring batch is reading an expert that this load needs, wait for it so it becomes a prefetched hit.
+  uint32_t held = 0;
+  for (auto it = retiring.begin(); it != retiring.end();) {
+    bool needed = false;
+    if (it->block == index && it->reads)
+      for (const Group &group : it->reads->groups)
+        if (waiting[group.expert]) {
+          needed = true;
+          break;
+        }
+    if (needed) {
+      retireEntry(*it);
+      it = retiring.erase(it);
+      continue;
+    }
+    if (it->reads) {
+      for (const Group &group : it->reads->groups) {
+        if (!taken[group.place]) {
+          taken[group.place] = 1;
+          ++held;
+        }
+      }
+    }
+    ++it;
+  }
   // Wait only for reads of an expert being staged; the readers keep the other places until needed.
-  const std::vector<Piece> &aheadPieces = ahead.reads.pieces;
+  static const std::vector<Piece> kNoPieces;
+  const std::vector<Piece> &aheadPieces = ahead.reads ? ahead.reads->pieces : kNoPieces;
   const SsdReaders::Batch *batch = ahead.batch.get();
   const auto reading = [&](size_t piece) { return piece < batch->taken() && !batch->ended(piece); };
   const auto readNow = [&](uint32_t group, const Piece &piece) {
@@ -718,19 +752,20 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
   // halt() fixed which pieces the readers took: the others of a routed expert are read with this load's other misses,
   // beside those still being read.
   begun.clear();
-  uint32_t held = 0;
   for (size_t piece = 0, end = 0; batch && piece < aheadPieces.size(); piece = end) {
     const uint32_t at = aheadPieces[piece].group;
-    const Group &group = ahead.reads.groups[at];
+    const Group &group = ahead.reads->groups[at];
     while (end < aheadPieces.size() && aheadPieces[end].group == at) ++end;
     if (ahead.block != index || !waiting[group.expert]) {
       bool ended = true;
       for (size_t rest = piece; rest < end; ++rest) ended = ended && !reading(rest);
       if (!ended) {
-        taken[group.place] = 1;
-        ++held;
-      } else if (countAhead(at, piece, end)) {
-        keep(group);
+        if (!taken[group.place]) {
+          taken[group.place] = 1;
+          ++held;
+        }
+      } else if (countAhead(ahead, at, piece, end)) {
+        keep(ahead, group);
       }
       continue;
     }
@@ -748,7 +783,7 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
         batch->wait(piece);
         if (batch->failed(piece)) readNow(expert.into, aheadPieces[piece]);
       }
-      use.prefetched += countAhead(expert.group, expert.from, expert.to);
+      use.prefetched += countAhead(ahead, expert.group, expert.from, expert.to);
     }
     begun.clear();
   };
@@ -758,6 +793,7 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
   if (room - held < due) {
     finishBegun();
     retireAhead();
+    drainRetiring();
     std::ranges::fill(taken, uint8_t{0});
     for (const Group &group : now.groups) taken[group.place] = 1;
   }
@@ -798,6 +834,13 @@ void ExpertStore::Impl::stage(uint32_t index, uint32_t capacity, uint32_t room, 
   }
   const auto readDemand = [&] {
     if (now.pieces.empty()) return;
+    if (now.pieces.size() > 1) {
+      // Issue demand SSD reads in ascending (file, offset) LBA order so multi-expert loads sweep gate/up/down sequentially.
+      std::ranges::sort(now.pieces, {}, [&](const Piece &piece) {
+        const Run &run = now.groups[piece.group].runs[piece.z][piece.p];
+        return std::pair(run.file, run.offset + piece.from);
+      });
+    }
     readers->run(now.pieces.size(), [&](size_t task) {
       const Piece &piece = now.pieces[task];
       readPiece(now.groups[piece.group], piece, cached);
@@ -881,12 +924,30 @@ void ExpertStore::Impl::startAhead() {
   std::lock_guard lock(mutex);
   if (plan.block == kNoSlot) return;
   try {
-    retireAhead();
-    ahead.room = aheadPlaces(plan.block, plan.rows);
+    sweepRetiring();
+    const uint32_t room = aheadPlaces(plan.block, plan.rows);
+    if (!plan.guesses || retiring.size() >= 4) {
+      retireAhead();
+      drainRetiring();
+    } else if (ahead.batch) {
+      if (ahead.batch->finished()) {
+        retireAhead();
+      } else {
+        readers->halt(*ahead.batch);
+        retiring.push_back(std::move(ahead));
+        ahead = {};
+      }
+    }
+    if (std::ranges::any_of(retiring, [room](const Ahead &old) { return old.room > room; })) drainRetiring();
+    for (const Ahead &old : retiring)
+      if (old.reads)
+        for (const Group &group : old.reads->groups) taken[group.place] = 1;
+    ahead.room = room;
+    ahead.reads = std::make_shared<Reads>();
     uint32_t place = 0;
     for (const uint32_t expert : plan.experts) {
       if (plan.guesses) {
-        if (ahead.reads.groups.size() == plan.guesses) break;
+        if (ahead.reads->groups.size() == plan.guesses) break;
         if (std::ranges::any_of(kept, [&](const Kept &guess) {
               return guess.since && guess.group.block == plan.block && guess.group.expert == expert;
             }))
@@ -898,22 +959,26 @@ void ExpertStore::Impl::startAhead() {
       taken[place] = 1;
       kept[place] = {};
       // Expert after expert, so the likeliest are read whole first.
-      addGroup(ahead.reads, plan.block, expert, 1, place, places,
+      addGroup(*ahead.reads, plan.block, expert, 1, place, places,
                cycleLoad(plan.rows) ? kAheadPieceBytes : kPrefillPieceBytes);
     }
     const uint32_t block = std::exchange(plan.block, kNoSlot);
-    if (ahead.reads.groups.empty()) return;
+    if (ahead.reads->groups.empty()) {
+      ahead.reads.reset();
+      return;
+    }
     ahead.block = block;
     ahead.use = plan.use;
     ahead.guesses = plan.guesses != 0;
-    ahead.counted.assign(ahead.reads.groups.size(), 0);
+    ahead.counted.assign(ahead.reads->groups.size(), 0);
     ahead.whole = 0;
     // Keep read-ahead uncached so speculative misses do not pollute the unified OS page cache.
+    std::shared_ptr<Reads> reads = ahead.reads;
     ahead.batch = readers->start(
-        ahead.reads.pieces.size(),
-        [this](size_t task) {
-          const Piece &piece = ahead.reads.pieces[task];
-          readPiece(ahead.reads.groups[piece.group], piece);
+        reads->pieces.size(),
+        [this, reads = std::move(reads)](size_t task) {
+          const Piece &piece = reads->pieces[task];
+          readPiece(reads->groups[piece.group], piece);
         },
         kAheadReaders);
   } catch (const std::exception &error) {
@@ -942,39 +1007,62 @@ void ExpertStore::Impl::paceGuesses() noexcept {
   }
 }
 
+void ExpertStore::Impl::keep(const Ahead &entry, const Group &group) {
+  if (entry.guesses) kept[group.place] = {group, serial};
+}
+
 // Counts a group once: the bytes read of its pieces [from, to), and its expert if all were read, which it returns.
-bool ExpertStore::Impl::countAhead(size_t group, size_t from, size_t to) {
-  if (ahead.counted[group]) return false;
-  ahead.counted[group] = 1;
-  const SsdReaders::Batch &batch = *ahead.batch;
+bool ExpertStore::Impl::countAhead(Ahead &entry, size_t group, size_t from, size_t to) {
+  if (entry.counted[group]) return false;
+  entry.counted[group] = 1;
+  const SsdReaders::Batch &batch = *entry.batch;
   bool whole = true;
   for (size_t p = from; p < to; ++p) {
-    const Piece &piece = ahead.reads.pieces[p];
+    const Piece &piece = entry.reads->pieces[p];
     if (p < batch.taken() && !batch.failed(p)) {
-      ahead.use->readBytes += piece.to - piece.from;
+      entry.use->readBytes += piece.to - piece.from;
     } else {
       whole = false;
     }
   }
-  ahead.use->readAhead += whole;
-  ahead.whole += whole;
+  entry.use->readAhead += whole;
+  entry.whole += whole;
   return whole;
 }
 
-void ExpertStore::Impl::retireAhead() {
-  if (ahead.batch) {
-    readers->stop(*ahead.batch);
-    const std::vector<Piece> &pieces = ahead.reads.pieces;
-    for (size_t piece = 0, end = 0; piece < pieces.size(); piece = end) {
-      while (end < pieces.size() && pieces[end].group == pieces[piece].group) ++end;
-      const size_t group = pieces[piece].group;
-      if (countAhead(group, piece, end)) keep(ahead.reads.groups[group]);
+void ExpertStore::Impl::retireEntry(Ahead &entry) {
+  if (entry.batch) {
+    readers->stop(*entry.batch);
+    if (entry.reads) {
+      const std::vector<Piece> &pieces = entry.reads->pieces;
+      for (size_t piece = 0, end = 0; piece < pieces.size(); piece = end) {
+        while (end < pieces.size() && pieces[end].group == pieces[piece].group) ++end;
+        const size_t group = pieces[piece].group;
+        if (countAhead(entry, group, piece, end)) keep(entry, entry.reads->groups[group]);
+      }
     }
-    ahead.batch.reset();
+    entry.batch.reset();
   }
-  ahead.reads.groups.clear();
-  ahead.reads.pieces.clear();
-  ahead.block = kNoSlot;
+  entry.reads.reset();
+  entry.block = kNoSlot;
+}
+
+void ExpertStore::Impl::retireAhead() { retireEntry(ahead); }
+
+void ExpertStore::Impl::sweepRetiring() {
+  for (auto it = retiring.begin(); it != retiring.end();) {
+    if (!it->batch || it->batch->finished()) {
+      retireEntry(*it);
+      it = retiring.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void ExpertStore::Impl::drainRetiring() {
+  for (Ahead &old : retiring) retireEntry(old);
+  retiring.clear();
 }
 
 // Frees the slots a failed load claimed but had not repacked.
@@ -1293,6 +1381,7 @@ void ExpertStore::Impl::load(uint32_t index, LoadUse loadUse, uint32_t rows, std
     // Another command's read-ahead may fill places that take this load's guests.
     const uint32_t room = loadPlaces(size, rows);
     if (ahead.room > room) retireAhead();
+    if (std::ranges::any_of(retiring, [room](const Ahead &old) { return old.room > room; })) drainRetiring();
     if (ahead.batch) readers->halt(*ahead.batch);
     const bool guessed = ahead.batch && ahead.block == index && ahead.guesses;
     stage(index, roundPlaces(size, rows), room, use, loadUse == LoadUse::Decode && cycleLoad(rows));
@@ -1647,6 +1736,7 @@ bool ExpertStore::fillFree() {
   if (held(*fewest) == impl.shape.experts) return false;
   try {
     impl.retireAhead();
+    impl.drainRetiring();
     // The last command's step may yet begin its read-ahead, which abandon() leaves without a pendingBlock.
     impl.plan.block = kNoSlot;
     impl.fillBlock(static_cast<uint32_t>(fewest - impl.blocks.begin()));
@@ -1687,6 +1777,7 @@ void ExpertStore::release() {
   if (impl.released) return;
   // A read-ahead in flight writes into the memory released below.
   impl.retireAhead();
+  impl.drainRetiring();
   impl.ahead.block = impl.plan.block = kNoSlot;
   for (Impl::Block &block : impl.blocks) {
     std::ranges::fill(block.slot, kNoSlot);
