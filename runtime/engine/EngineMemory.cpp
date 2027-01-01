@@ -748,8 +748,9 @@ void Engine::reserveReplyCapture(Request &active, std::vector<StateCapture> &sta
   auto [buffers, recycled, failure] = reserveState(active, {.tokens = page, .disposable = true}, supersedes,
                                                    claims ? Refusal::Settled : Refusal::SettledOnce);
   active.captureRefusedAt = claims && !buffers ? page : active.captureRefusedAt;
-  if (!buffers && failure == metal::AllocationFailure::HostPressure && governor().admits(ClaimClass::Floor) &&
-      uncontended(active.request.id) && active.kvMode == KvMode::Resident)
+  if (!buffers &&
+      (failure == metal::AllocationFailure::HostPressure || failure == metal::AllocationFailure::EngineBudget) &&
+      governor().admits(ClaimClass::Floor) && uncontended(active.request.id) && active.kvMode == KvMode::Resident)
     buffers = model_.borrowReply(active.request.id);
   if (buffers) {
     states.push_back({page, std::move(buffers)});

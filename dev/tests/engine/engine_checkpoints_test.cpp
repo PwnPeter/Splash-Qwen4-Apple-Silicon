@@ -553,6 +553,79 @@ TEST(BorrowedReplyHandoff) {
   }
 }
 
+// Under normal host memory but a tight --max-memory engine budget (e.g., 24G cap on a 32 GiB Mac), reply capture
+// borrows idle prefill workspace on EngineBudget refusal without exceeding the budget, and never borrows on
+// DriverRejected or steals a lane from a queued request.
+TEST(BorrowedReplyUnderTightEngineBudget) {
+  enum class Case { Complete, DriverRejected, Queued };
+  for (const Case which : {Case::Complete, Case::DriverRejected, Case::Queued}) {
+    // Lane (512 B) + 2 KV extents (8 pages = 128 B, enough for 193 tokens) + 1 prompt replay state (64 B) = 704 B:
+    // no room for a second concurrent reply state once decode enters the second extent, while host stays Normal.
+    const uint64_t limit = 512 + 2 * (4 * 16) + State().bytes();
+    test::EngineHarness h({.pages = 128,
+                           .pageBytes = 16,
+                           .extentPages = 4,
+                           .memory = test::FakeMemory::Config{},
+                           .limits = {.limitBytes = limit}});
+    h.model.laneFootprintBytes = 512;
+    h.model.lendPrefill = true;
+    h.model.decodeFinishes = false;
+    // Mirror QwenStateStorage::statesToActivate: after finishReply trades part of the lane pool for a cached state,
+    // refilling the lane takes one evicted state buffer.
+    h.model.statesLacked = [&] {
+      return std::optional<uint32_t>{h.model.pooledLaneBytes < h.model.laneFootprintBytes ? 1u : 0u};
+    };
+    if (which == Case::DriverRejected) {
+      h.model.reservationFailure = metal::AllocationFailure::DriverRejected;
+      h.model.reservationRoom = [&] { return h.model.reservations < 1; };
+    }
+    std::vector<uint32_t> prompt(124, 3);
+    auto turn = h.request(1, prompt);
+    turn.generationPromptTokens = 7;
+    turn.maxNewTokens = 68;
+    h.engine.submit(turn);
+    h.runUntil("the reply did not reach its last row",
+               [&] { return h.events.outputs[1].size() == 67 && !h.engine.commandInFlight(); });
+    if (which == Case::DriverRejected) {
+      require(!h.model.stagedReply(1), "DriverRejected must never borrow the prefill reply slot");
+    } else {
+      require(h.model.stagedReply(1) == 160,
+              "the tight engine budget did not borrow the prefill reply slot");
+    }
+    if (which == Case::Queued) {
+      static_cast<void>(h.tick());
+      require(h.engine.commandInFlight(), "the last decode was not in flight");
+      h.engine.submit(h.request(2, std::vector<uint32_t>(60, 8)));
+      h.runUntil("the first reply never completed", [&] { return h.events.usage.contains(1); });
+      require(!h.engine.snapshot().checkpointPublications && !h.model.stagedReply(1) && h.memory->peak() <= limit,
+              "an EngineBudget-borrowed reply consumed a queued request's lane or exceeded the budget");
+      continue;
+    }
+    h.runUntilIdle();
+    require(!h.events.failedCount && !h.model.stagedReply(1) && h.memory->peak() <= limit,
+            "the turn failed, leaked a staged reply, or exceeded the engine budget");
+    if (which == Case::DriverRejected)
+      h.model.reservationRoom = {};
+    prompt.resize(192, 42);
+    prompt.push_back(5);
+    const uint32_t beforeTurn3 = h.cache.lookup(prompt, {}).resumeBoundary();
+    const uint64_t memBefore3 = h.memory->total();
+    const auto scBefore3 = h.cache.snapshot().stateCache;
+    h.serve(h.request(3, prompt));
+    const uint32_t expected = which == Case::DriverRejected ? 96 : 192;
+    const auto &sf = h.events.startsFound.back();
+    require(h.events.starts.back() == expected,
+            "case " + std::to_string(int(which)) + ": expected resume " + std::to_string(expected) + ", got " +
+                std::to_string(h.events.starts.back()) + " (beforeTurn3=" + std::to_string(beforeTurn3) +
+                ", memBefore3=" + std::to_string(memBefore3) + ", scEntries=" + std::to_string(scBefore3.entries) +
+                ", scCkpt=" + std::to_string(scBefore3.checkpointEntries) +
+                ", kvBound=" + std::to_string(sf.prefixTokens) + ", lost=" + std::to_string(sf.lostState) +
+                ", reuseEnd=" + std::to_string(int(sf.reuseEnd)) +
+                ", beginAttempts=" + std::to_string(h.model.beginAttempts) +
+                ", peak=" + std::to_string(h.memory->peak()) + ", limit=" + std::to_string(limit) + ")");
+  }
+}
+
 // A first-turn client may render the whole reply, change it, or never return: its checkpoint stays only while idle with
 // enough headroom, and the prompt survives an edit.
 TEST(IdleReplyYieldsToTheNextRequestAndToReclaim) {
