@@ -259,6 +259,8 @@ struct Runtime::Impl {
     // The spilled blocks its command could not read; those of a prefill's earlier passes fail its last.
     std::vector<uint64_t> unreadableBlocks;
     uint32_t promptTokens = 0;
+    // Immutable original prompt length (not overwritten by suspend/resume replay of generated tokens).
+    uint32_t originalPromptTokens = 0;
     uint32_t maxNewTokens = 0;
     uint32_t generatedTokens = 0;
     SamplingParameters sampling;
@@ -2493,16 +2495,20 @@ struct Runtime::Impl {
     return chances;
   }
 
-  // Proposes the tokens that followed the latest earlier occurrence of the lane's last tokens. The host's chances
-  // cannot know whether the draft agrees; the selector reads the rate of each agreement.
+  // Proposes the tokens that followed the latest earlier occurrence of the lane's last tokens, following
+  // learned request-local prompt renames. The host's chances cannot know whether the draft agrees; the selector
+  // reads the rate of each agreement.
   LaneProposals proposeLookup(Request &entry, uint32_t lane, uint32_t depth) {
     const LookupIndex &index = entry.lookup;
     if (index.tokens().size() != entry.tokens.size() + 1 || index.tokens().back() != *entry.pendingToken)
       throw std::logic_error("a lookup index does not hold its request's tokens");
-    const std::span<const uint32_t> chain = index.proposals(std::min(depth, SPLASH_TREE_CHAIN_TOKENS));
-    if (chain.empty())
+    std::array<uint32_t, SPLASH_TREE_CHAIN_TOKENS> scratch{};
+    const uint32_t limit = std::min(depth, SPLASH_TREE_CHAIN_TOKENS);
+    const LookupIndex::Proposal proposed = index.propose(std::span(scratch).first(limit));
+    if (!proposed.count)
       return {};
-    const uint32_t length = index.match().length;
+    const std::span<const uint32_t> chain = std::span(scratch).first(proposed.count);
+    const uint32_t length = proposed.length;
     const bool samples = samplingEnabled(entry);
     auto *tokens = contents<uint32_t>(decodeArena->get(lane, DecodeTensor::ChainTokens), "chain tokens");
     auto *rates = contents<float>(decodeArena->get(lane, DecodeTensor::ChainRates), "chain rates");
@@ -2520,15 +2526,23 @@ struct Runtime::Impl {
 
   // Only the look-ahead decision is needed. Keep the current cycle's full curve.
   bool needsNextDraft(const Request &entry, uint32_t rows) const {
-    const auto copy = entry.lookup.proposals(rows + kDecodeRows - 1);
-    if (copy.size() < rows + kDecodeRows - 1) return true;
+    if (!rows || rows > ExecutionLimits::targetVerifyRows)
+      return true;
+    std::array<uint32_t, ExecutionLimits::targetVerifyRows> assumed{};
+    const LookupIndex::Proposal current = entry.lookup.propose(std::span(assumed).first(rows));
+    if (current.count < rows)
+      return true;
+    std::array<uint32_t, kDecodeRows - 1> tailBuf{};
+    const LookupIndex::Proposal next = entry.lookup.proposeAfter(std::span(assumed).first(rows), tailBuf);
+    if (next.count < kDecodeRows - 1)
+      return true;
     const auto policy = samplingPolicy(entry);
-    const auto tail = copy.subspan(rows);
+    const std::span<const uint32_t> tail = std::span(tailBuf).first(next.count);
     if (policy.excludesStopTokens && std::ranges::any_of(tail, [&](uint32_t token) {
           return isStopToken(geometry, token);
-        })) return true;
-    return lookupAcceptance.needsCopyDraft(policy.samples(), entry.lookup.match().length + rows,
-                                           static_cast<uint32_t>(tail.size()), kDecodeRows);
+        }))
+      return true;
+    return lookupAcceptance.needsCopyDraft(policy.samples(), next.length, next.count, kDecodeRows);
   }
 
   // A lane's tree as its last cycle grew it: the scores are pairs of draft probability and estimate.
@@ -3243,6 +3257,7 @@ StateAdmission Runtime::resume(const ModelRequest &request) {
     entry.resident = true;
     entry.promptTokens = static_cast<uint32_t>(request.prompt.size());
     entry.tokens.assign(request.prompt.begin(), request.prompt.end());
+    entry.lookup.markPrompt(entry.originalPromptTokens);
     entry.maxNewTokens = request.maxNewTokens;
     entry.images = std::move(images);
     entry.restoredTokens = request.restoredTokens;
@@ -3262,7 +3277,9 @@ StateAdmission Runtime::beginAt(const ModelRequest &request, uint32_t stateLane)
   Impl::Request entry;
   entry.id = request.id;
   entry.promptTokens = static_cast<uint32_t>(request.prompt.size());
+  entry.originalPromptTokens = entry.promptTokens;
   entry.tokens.assign(request.prompt.begin(), request.prompt.end());
+  entry.lookup.markPrompt(entry.originalPromptTokens);
   entry.maxNewTokens = request.maxNewTokens;
   entry.sampling = request.sampling;
   entry.constraint = request.constraint;
@@ -4119,6 +4136,7 @@ void Runtime::prepareWarmupDecode(uint64_t requestId, uint32_t anchor) {
   entry.generatedTokens = 0;
   // The lookup index must hold the forced anchor in place of the selected one.
   entry.lookup = LookupIndex();
+  entry.lookup.markPrompt(entry.originalPromptTokens);
   entry.lookup.append(entry.tokens);
   entry.lookup.append({&anchor, 1});
 }

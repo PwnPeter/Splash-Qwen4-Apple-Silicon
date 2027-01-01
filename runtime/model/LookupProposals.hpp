@@ -11,11 +11,16 @@
 namespace splash::model {
 
 // The latest earlier occurrence of the tokens' longest suffix, in a compressed trie of the reversed last tokens.
+// When a prompt boundary is marked, follows a request-local cursor across learned identifier renames from the prompt.
 class LookupIndex final {
 public:
   static constexpr uint32_t kMinimumMatch = 3;
   // Bounds the trie's depth even on a run of one token.
   static constexpr uint32_t kLongestMatch = 64;
+  // Request-local rename tracking bounds (adapted from basalt, MIT).
+  static constexpr uint32_t kRenames = 8;
+  static constexpr uint32_t kRenameLength = 8;
+  static constexpr uint32_t kResync = 3;
 
   struct Match final {
     // 0 without a match.
@@ -26,13 +31,31 @@ public:
     bool operator==(const Match &) const = default;
   };
 
+  struct Proposal final {
+    // Effective match length (capped at kLongestMatch), or 0 without a match.
+    uint32_t length = 0;
+    // Number of tokens written to the caller's buffer.
+    uint32_t count = 0;
+
+    bool operator==(const Proposal &) const = default;
+  };
+
   LookupIndex();
 
+  // Marks the immutable end of the original prompt. Zero disables cursor/rename tracking.
+  void markPrompt(uint32_t promptLength) noexcept;
+  [[nodiscard]] uint32_t promptLength() const noexcept { return renames_.prompt; }
   void append(std::span<const uint32_t> tokens);
   [[nodiscard]] std::span<const uint32_t> tokens() const noexcept { return tokens_; }
   [[nodiscard]] Match match() const noexcept { return match_; }
-  // Up to `count` tokens that followed the match's occurrence; empty without a match.
+  // Effective copy match length (cursor-aware when a prompt boundary is marked, else match().length).
+  [[nodiscard]] uint32_t copyLength() const noexcept;
+  // Up to `count` tokens that followed the raw trie match's occurrence; empty without a match.
   [[nodiscard]] std::span<const uint32_t> proposals(uint32_t count) const noexcept;
+  // Writes up to out.size() continuation tokens (applying learned prompt renames when active) into `out`.
+  [[nodiscard]] Proposal propose(std::span<uint32_t> out) const noexcept;
+  // Hypothetically advances a stack copy of the cursor and renames through `extra` without mutating this index.
+  [[nodiscard]] Proposal proposeAfter(std::span<const uint32_t> extra, std::span<uint32_t> out) const noexcept;
 
 private:
   // Bit 31 of a child marks a leaf, which is a token position; append refuses 2^31 tokens.
@@ -47,6 +70,25 @@ private:
   struct Edge final {
     uint32_t parent, child;
   };
+  struct Cursor final {
+    uint32_t next = 0;
+    uint32_t match = 0;
+    int32_t rename = -1;
+    uint32_t written = 0;
+  };
+  struct Rename final {
+    std::array<uint32_t, kRenameLength> from{};
+    std::array<uint32_t, kRenameLength> to{};
+    uint32_t nFrom = 0;
+    uint32_t nTo = 0;
+  };
+  struct Renames final {
+    std::array<Rename, kRenames> kept{};
+    uint32_t evict = 0;
+    uint32_t prompt = 0;
+    uint32_t source = 0;
+    uint32_t reply = 0;
+  };
   // Only a node's branches past its two and the root's 3-token keys go in the table.
   [[nodiscard]] uint32_t latest(uint32_t child) const noexcept {
     return child & kLeaf ? child ^ kLeaf : nodes_[child].end;
@@ -54,12 +96,22 @@ private:
   [[nodiscard]] size_t locate(uint32_t parent, uint32_t pos) const noexcept;
   void grow();
   void extend(uint32_t pos);
+  template <class At> [[nodiscard]] Match searchReadOnly(const At &at, size_t pos) const noexcept;
+  template <class At> static uint32_t expect(Cursor &c, const Renames &r, const At &at, size_t end) noexcept;
+  template <class At>
+  static bool follow(Cursor &c, const Renames &r, uint32_t token, const At &at, size_t end) noexcept;
+  template <class At>
+  static uint32_t read(Cursor c, const Renames &r, const At &at, size_t end, std::span<uint32_t> out) noexcept;
+  template <class At> static void learnRename(Cursor &c, Renames &r, const At &at, size_t end) noexcept;
+  template <class At> static void advance(Cursor &c, Renames &r, const At &at, size_t end) noexcept;
 
   std::vector<uint32_t> tokens_;
   std::vector<Node> nodes_;
   std::vector<Edge> table_;
   size_t occupied_ = 0;
   Match match_;
+  Cursor cursor_;
+  Renames renames_;
 };
 
 // How a lookup token compares with the draft's candidates at its depth.

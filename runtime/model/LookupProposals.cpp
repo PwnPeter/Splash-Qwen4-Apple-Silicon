@@ -96,13 +96,212 @@ void LookupIndex::extend(uint32_t pos) {
   }
 }
 
+void LookupIndex::markPrompt(uint32_t promptLength) noexcept {
+  cursor_ = {};
+  renames_ = {};
+  renames_.prompt = promptLength;
+}
+
+template <class At>
+LookupIndex::Match LookupIndex::searchReadOnly(const At &at, size_t pos) const noexcept {
+  Match best;
+  if (pos < kMinimumMatch)
+    return best;
+  if (tokens_.size() >= kMinimumMatch) {
+    const size_t mask = table_.size() - 1;
+    uint32_t parent = 0;
+    for (;;) {
+      const Node &node = nodes_[parent];
+      if (pos < node.depth)
+        break;
+      const uint32_t token = at(pos - node.depth);
+      uint32_t child = 0;
+      if (parent && node.first.token == token)
+        child = node.first.child;
+      else if (parent && node.second.token == token)
+        child = node.second.child;
+      else {
+        uint64_t key = (uint64_t{parent} << 32) | token;
+        if (!parent) {
+          key ^= uint64_t{at(pos - 1)} * 0xbf58476d1ce4e5b9ULL;
+          key ^= uint64_t{at(pos - 2)} * 0x94d049bb133111ebULL;
+        }
+        key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+        for (size_t slot = (key ^ (key >> 31)) & mask;; slot = (slot + 1) & mask) {
+          const Edge e = table_[slot];
+          if (!e.child)
+            break;
+          if (e.parent != parent)
+            continue;
+          const uint32_t prev = latest(e.child);
+          if (tokens_[prev - node.depth] == token &&
+              (parent || (tokens_[prev - 1] == at(pos - 1) && tokens_[prev - 2] == at(pos - 2)))) {
+            child = e.child;
+            break;
+          }
+        }
+      }
+      if (!child)
+        break;
+      const uint32_t old = latest(child);
+      const uint32_t depth = child & kLeaf ? std::min(kLongestMatch, old + 1) : nodes_[child].depth;
+      uint32_t common = parent ? node.depth + 1 : kMinimumMatch;
+      while (common < depth && common <= pos && tokens_[old - common] == at(pos - common))
+        ++common;
+      best = {common, old};
+      if ((child & kLeaf) || common < depth)
+        break;
+      parent = child;
+    }
+  }
+  // Check any hypothetical positions in [tokens_.size(), pos) (most recent first so equal lengths keep the newest).
+  for (size_t e = pos; e-- > tokens_.size();) {
+    uint32_t len = 0;
+    const uint32_t cap = static_cast<uint32_t>(std::min<size_t>(kLongestMatch, e + 1));
+    while (len < cap && at(e - len) == at(pos - len))
+      ++len;
+    if (len >= kMinimumMatch && (len > best.length || (len == best.length && e > best.end)))
+      best = {len, static_cast<uint32_t>(e)};
+  }
+  return best;
+}
+
+template <class At>
+uint32_t LookupIndex::expect(Cursor &c, const Renames &r, const At &at, size_t end) noexcept {
+  const size_t stop = std::min<size_t>(end, r.prompt); // an old name stands whole in the prompt
+  const bool enter = c.rename < 0 && c.next < stop;
+  for (uint32_t i = 0, longest = 0; enter && i < kRenames; ++i) {
+    const Rename &x = r.kept[i];
+    if (x.nFrom <= longest)
+      continue; // of old names that start alike, the longest wins
+    uint32_t k = 0;
+    while (k < x.nFrom && size_t{c.next} + k < stop && at(size_t{c.next} + k) == x.from[k])
+      ++k;
+    if (k == x.nFrom) {
+      c.rename = static_cast<int32_t>(i);
+      longest = k;
+    }
+  }
+  return c.rename < 0 ? at(c.next) : r.kept[static_cast<size_t>(c.rename)].to[c.written];
+}
+
+template <class At>
+bool LookupIndex::follow(Cursor &c, const Renames &r, uint32_t token, const At &at, size_t end) noexcept {
+  if (c.next >= end || expect(c, r, at, end) != token)
+    return false;
+  ++c.match;
+  if (c.rename < 0) {
+    ++c.next;
+  } else {
+    const Rename &x = r.kept[static_cast<size_t>(c.rename)];
+    if (++c.written == x.nTo) {
+      c.next += x.nFrom;
+      c.rename = -1;
+      c.written = 0;
+    }
+  }
+  return true;
+}
+
+template <class At>
+uint32_t LookupIndex::read(Cursor c, const Renames &r, const At &at, size_t end,
+                           std::span<uint32_t> out) noexcept {
+  uint32_t k = 0;
+  while (k < out.size() && c.next < end) {
+    const uint32_t token = expect(c, r, at, end);
+    out[k++] = token;
+    static_cast<void>(follow(c, r, token, at, end));
+  }
+  return k;
+}
+
+template <class At>
+void LookupIndex::learnRename(Cursor &c, Renames &r, const At &at, size_t end) noexcept {
+  // Three tokens of the source standing in the reply again end the break. What lies before them is the rename.
+  const int64_t nTo64 = static_cast<int64_t>(end) - static_cast<int64_t>(r.reply) - static_cast<int64_t>(kResync);
+  if (nTo64 < 0)
+    return;
+  const auto nTo = static_cast<uint32_t>(nTo64);
+  // The source is read no further than the prompt.
+  const int64_t maxFrom64 = std::min<int64_t>(
+      kRenameLength, static_cast<int64_t>(r.prompt) - static_cast<int64_t>(r.source) - static_cast<int64_t>(kResync));
+  const auto resyncs = [&](int64_t nFrom) noexcept {
+    for (uint32_t k = 0; k < kResync; ++k)
+      if (at(size_t{r.reply} + nTo + k) != at(size_t{r.source} + static_cast<size_t>(nFrom) + k))
+        return false;
+    return true;
+  };
+  int64_t nFrom64 = 0;
+  while (nFrom64 <= maxFrom64 && !resyncs(nFrom64))
+    ++nFrom64;
+  if (nFrom64 > maxFrom64 && nTo < kRenameLength)
+    return; // not yet
+  const uint32_t source = r.source;
+  r.source = 0;
+  if (nFrom64 <= 0 || nFrom64 > maxFrom64 || nTo == 0 || nTo > kRenameLength)
+    return;
+  const auto nFrom = static_cast<uint32_t>(nFrom64);
+  Rename found;
+  found.nFrom = nFrom;
+  found.nTo = nTo;
+  for (uint32_t i = 0; i < nFrom; ++i)
+    found.from[i] = at(size_t{source} + i);
+  for (uint32_t i = 0; i < nTo; ++i)
+    found.to[i] = at(size_t{r.reply} + i);
+  auto slot = std::ranges::find_if(r.kept, [&](const Rename &x) noexcept {
+    return x.nFrom == nFrom && std::equal(x.from.begin(), x.from.begin() + nFrom, found.from.begin());
+  });
+  if (slot == r.kept.end())
+    slot = std::ranges::find_if(r.kept, [](const Rename &x) noexcept { return x.nFrom == 0; });
+  if (slot == r.kept.end()) {
+    slot = r.kept.begin() + r.evict;
+    r.evict = (r.evict + 1) % kRenames;
+  }
+  if (c.rename == static_cast<int32_t>(slot - r.kept.begin()))
+    c = {};
+  *slot = found;
+}
+
+template <class At>
+void LookupIndex::advance(Cursor &c, Renames &r, const At &at, size_t end) noexcept {
+  // A rename the reply does not follow is forgotten; where the reply keeps the old name, the copy goes on.
+  while (c.next != 0 && !follow(c, r, at(end), at, end)) {
+    if (c.rename >= 0) {
+      r.kept[static_cast<size_t>(c.rename)].nFrom = 0;
+      c.rename = -1;
+      if (c.written == 0)
+        continue;
+    }
+    r.source = c.next < r.prompt ? c.next : 0;
+    r.reply = static_cast<uint32_t>(end - c.written);
+    c = {};
+  }
+  if (r.source != 0)
+    learnRename(c, r, at, end + 1);
+}
+
 void LookupIndex::append(std::span<const uint32_t> tokens) {
   if (tokens.size() > kLeaf - tokens_.size())
     throw std::length_error("a lookup index holds at most 2^31 tokens");
   const auto begin = static_cast<uint32_t>(tokens_.size());
   tokens_.insert(tokens_.end(), tokens.begin(), tokens.end());
-  for (uint32_t pos = std::max(begin, kMinimumMatch - 1); pos < tokens_.size(); ++pos)
-    extend(pos);
+  const auto at = [this](size_t q) noexcept -> uint32_t { return tokens_[q]; };
+  for (uint32_t pos = begin; pos < tokens_.size(); ++pos) {
+    if (pos >= kMinimumMatch - 1)
+      extend(pos);
+    if (renames_.prompt && pos >= renames_.prompt) {
+      advance(cursor_, renames_, at, pos);
+      if (cursor_.next == 0 && renames_.source == 0 && match_.length >= kMinimumMatch && match_.end + 1 <= pos)
+        cursor_ = {.next = match_.end + 1, .match = match_.length};
+    }
+  }
+}
+
+uint32_t LookupIndex::copyLength() const noexcept {
+  if (renames_.prompt && cursor_.next != 0 && cursor_.next < tokens_.size())
+    return std::min(cursor_.match, kLongestMatch);
+  return match_.length;
 }
 
 std::span<const uint32_t> LookupIndex::proposals(uint32_t count) const noexcept {
@@ -110,6 +309,68 @@ std::span<const uint32_t> LookupIndex::proposals(uint32_t count) const noexcept 
     return {};
   const size_t begin = size_t{match_.end} + 1;
   return std::span(tokens_).subspan(begin, std::min<size_t>(count, tokens_.size() - begin));
+}
+
+LookupIndex::Proposal LookupIndex::propose(std::span<uint32_t> out) const noexcept {
+  if (out.empty() || tokens_.size() <= kMinimumMatch)
+    return {};
+  if (!renames_.prompt) {
+    const std::span<const uint32_t> raw = proposals(static_cast<uint32_t>(std::min<size_t>(out.size(), UINT32_MAX)));
+    std::copy(raw.begin(), raw.end(), out.begin());
+    return {match_.length, static_cast<uint32_t>(raw.size())};
+  }
+  const auto at = [this](size_t q) noexcept -> uint32_t { return tokens_[q]; };
+  if (cursor_.next != 0 && cursor_.next < tokens_.size()) {
+    const uint32_t count = read(cursor_, renames_, at, tokens_.size(), out);
+    return {std::min(cursor_.match, kLongestMatch), count};
+  }
+  if (!match_.length || match_.end + 1 >= tokens_.size())
+    return {};
+  const Cursor seeded{.next = match_.end + 1, .match = match_.length};
+  const uint32_t count = read(seeded, renames_, at, tokens_.size(), out);
+  return {match_.length, count};
+}
+
+LookupIndex::Proposal LookupIndex::proposeAfter(std::span<const uint32_t> extra,
+                                                std::span<uint32_t> out) const noexcept {
+  const size_t base = tokens_.size();
+  const size_t total = base + extra.size();
+  if (out.empty() || total <= kMinimumMatch)
+    return {};
+  const auto at = [&](size_t q) noexcept -> uint32_t { return q < base ? tokens_[q] : extra[q - base]; };
+  const size_t cur = total - 1;
+  if (!renames_.prompt) {
+    const Match m = extra.empty() ? match_ : searchReadOnly(at, cur);
+    if (!m.length || m.end + 1 >= total)
+      return {};
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(out.size(), total - (size_t{m.end} + 1)));
+    for (uint32_t i = 0; i < count; ++i)
+      out[i] = at(size_t{m.end} + 1 + i);
+    return {m.length, count};
+  }
+  Cursor look = cursor_;
+  Renames renames = renames_;
+  for (size_t i = 0; i < extra.size(); ++i) {
+    const size_t pos = base + i;
+    if (pos >= renames.prompt) {
+      advance(look, renames, at, pos);
+      if (look.next == 0 && renames.source == 0) {
+        const Match m = searchReadOnly(at, pos);
+        if (m.length >= kMinimumMatch && m.end + 1 <= pos)
+          look = {.next = m.end + 1, .match = m.length};
+      }
+    }
+  }
+  if (look.next != 0 && look.next <= cur) {
+    const uint32_t count = read(look, renames, at, total, out);
+    return {std::min(look.match, kLongestMatch), count};
+  }
+  const Match m = extra.empty() ? match_ : searchReadOnly(at, cur);
+  if (!m.length || m.end + 1 >= total)
+    return {};
+  look = {.next = m.end + 1, .match = m.length};
+  const uint32_t count = read(look, renames, at, total, out);
+  return {m.length, count};
 }
 
 uint32_t LookupAcceptance::lengthBucket(uint32_t length) {

@@ -460,11 +460,254 @@ static void nextDraftParity() {
   }
 }
 
+void renameAwareCopySuffix() {
+  const auto proposes = [](const LookupIndex &index, std::initializer_list<uint32_t> want) {
+    std::array<uint32_t, 32> got{};
+    const auto p = index.propose(std::span(got).first(want.size()));
+    return p.count == want.size() && std::equal(want.begin(), want.end(), got.begin());
+  };
+  const auto agrees = [](LookupIndex d, std::initializer_list<uint32_t> taken) {
+    std::array<uint32_t, 8> ahead{}, now{};
+    const std::vector<uint32_t> extra(taken.begin(), taken.end());
+    const auto before = d.propose(std::span(now).first(3));
+    const auto a = d.proposeAfter(extra, std::span(ahead).first(3));
+    // Verify proposeAfter did not mutate live state.
+    std::array<uint32_t, 8> verify{};
+    const auto afterLook = d.propose(std::span(verify).first(3));
+    if (before != afterLook || !std::equal(now.begin(), now.begin() + before.count, verify.begin()))
+      return false;
+    d.append(extra);
+    const auto b = d.propose(std::span(now).first(3));
+    return a.count > 0 && a == b && std::equal(ahead.begin(), ahead.begin() + a.count, now.begin()) &&
+           d.copyLength() == a.length;
+  };
+
+  // Core basalt 5-commit suite: reply renames 7, 8 -> 9 in a prompt source.
+  const std::vector<uint32_t> src{100, 101, 102, 103, 7,   8,   104, 105, 106, 107, 7,
+                                  8,   108, 109, 110, 111, 112, 7,   8,   113, 114, 115};
+  const auto after = [&](std::initializer_list<uint32_t> reply, bool markPrompt = true, bool batched = false) {
+    LookupIndex d;
+    if (markPrompt)
+      d.markPrompt(static_cast<uint32_t>(src.size()));
+    d.append(src);
+    const uint32_t sep = 1;
+    d.append({&sep, 1});
+    if (batched) {
+      const std::vector<uint32_t> all(reply.begin(), reply.end());
+      d.append(all);
+    } else {
+      std::array<uint32_t, 1> tmp{};
+      for (const uint32_t t : reply) {
+        d.append({&t, 1});
+        static_cast<void>(d.propose(tmp));
+      }
+    }
+    return d;
+  };
+
+  // 1. Learned rename proposed across all occurrences, single-token AND multi-token DFlash-2 batch append.
+  for (const bool batched : {false, true}) {
+    auto d = after({100, 101, 102, 103, 9, 104, 105, 106}, true, batched);
+    require(proposes(d, {107, 9, 108, 109, 110, 111, 112, 9, 113}),
+            "a rename seen once is proposed wherever the old name stands");
+    require(proposes(d, {107, 9}) && proposes(d, {107}), "a shorter proposal is the same one cut");
+    const std::array<uint32_t, 4> taken{107, 9, 108, 109};
+    std::array<uint32_t, 3> ahead{}, now{};
+    const auto a = d.proposeAfter(taken, ahead);
+    d.append(taken);
+    const auto b = d.propose(now);
+    require(a.count == 3 && a == b && ahead == now && now[0] == 110 && d.copyLength() == 7 && a.length == 7,
+            "the copy keeps its place and its length across a rename, and looking ahead agrees");
+  }
+
+  // 2. Lookahead agrees when reply rejects rename (and keeps old name) or learns rename mid-extra.
+  const std::initializer_list<uint32_t> renamed{100, 101, 102, 103, 9,   104, 105, 106,
+                                                107, 9,   108, 109, 110, 111, 112};
+  require(agrees(after(renamed), {7}) && agrees(after(renamed), {7, 8, 113}),
+          "looking ahead agrees where the reply keeps the old name");
+  require(agrees(after({100, 101, 102, 103}), {9, 104, 105, 106}),
+          "looking ahead agrees where the rename is learned on the way");
+
+  // 3. Expanding rename (7, 8 -> 9, 9, 9) and resuming mid-replacement.
+  const auto inside = after({100, 101, 102, 103, 9, 9, 9, 104, 105, 106, 107, 9});
+  require(proposes(inside, {9, 9, 108}), "a proposal can start inside a longer new name");
+
+  // 4. Rejection mid-replacement rolls back break origin cleanly and forgets stale rename.
+  {
+    auto partial = after({100, 101, 102, 103, 9, 9, 9, 104, 105, 106, 107, 9});
+    const std::vector<uint32_t> rollback{42, 108, 109, 110};
+    partial.append(rollback);
+    require(proposes(partial, {111, 112, 9, 42, 113}),
+            "a partial replacement rejection rolls back break start and relearns cleanly");
+  }
+
+  // 5. Rejected rename is forgotten; copy continues with old name (length 13).
+  const auto kept = after({100, 101, 102, 103, 9, 104, 105, 106, 107, 7, 8, 108, 109, 110});
+  require(proposes(kept, {111, 112, 7, 8, 113}), "a rename the reply did not follow is forgotten");
+  const auto again = after({100, 101, 102, 103, 9, 104, 105, 106, 107, 9, 108, 109, 110, 111, 112, 7, 8, 113});
+  require(proposes(again, {114, 115}) && again.copyLength() == 13,
+          "the copy goes on where the reply keeps the old name");
+
+  // 6. Pure insertion (nFrom == 0) is not a rename; self-copy (no markPrompt) learns no rename.
+  const auto added = after({100, 101, 102, 103, 50, 7, 8, 104, 105, 106});
+  require(proposes(added, {107, 7, 8, 108}), "a token only added is no rename");
+  const auto own = after({100, 101, 102, 103, 9, 104, 105, 106}, false);
+  require(proposes(own, {107, 7, 8, 108}), "a reply that copies itself or has no prompt mark has no renames");
+
+  // 7. Request-local reset clears renames completely.
+  {
+    LookupIndex d = after({100, 101, 102, 103, 9, 104, 105, 106});
+    d = LookupIndex();
+    d.markPrompt(static_cast<uint32_t>(src.size()));
+    d.append(src);
+    const std::array<uint32_t, 4> start{1, 104, 105, 106};
+    d.append(start);
+    require(proposes(d, {107, 7, 8, 108}), "a fresh index forgets previous request renames");
+  }
+
+  // 8. Truncated prompt boundary: old name and resync must stand wholly inside prompt.
+  {
+    LookupIndex end;
+    end.markPrompt(7);
+    end.append(std::span(src).first(7));
+    for (const uint32_t t : {1u, 100u, 101u, 102u, 103u, 9u, 9u, 9u, 9u, 9u, 9u, 9u, 9u, 9u, 9u, 9u, 9u})
+      end.append({&t, 1});
+    require(end.tokens().size() == 24, "a source that ends in the break is not read past its end");
+
+    const auto lastToken = [](const std::vector<uint32_t> &prompt, std::initializer_list<uint32_t> reply) {
+      LookupIndex s;
+      s.markPrompt(static_cast<uint32_t>(prompt.size()));
+      s.append(prompt);
+      for (const uint32_t t : reply)
+        s.append({&t, 1});
+      std::array<uint32_t, 1> token{};
+      static_cast<void>(s.propose(token));
+      return token[0];
+    };
+    require(lastToken({100, 101, 102, 103, 7, 8, 104, 105, 106, 107, 7},
+                      {8, 100, 101, 102, 103, 9, 104, 105, 106, 107}) == 7 &&
+                lastToken({100, 101, 102, 103, 7, 8, 104, 105, 106, 107, 7, 8},
+                          {1, 100, 101, 102, 103, 9, 104, 105, 106, 107}) == 9,
+            "a name cut by the end of the prompt is not the old name");
+    require(lastToken({110, 111, 112, 7, 8, 113, 100, 101, 102, 103, 7},
+                      {8, 104, 105, 106, 100, 101, 102, 103, 9, 104, 105, 106, 110, 111, 112}) == 7,
+            "no rename is learned past the end of the prompt");
+  }
+
+  // 9. Overlapping prefixes: of two old names that start alike, the longest wins (basalt commit 5).
+  {
+    LookupIndex alike;
+    const std::vector<uint32_t> names{11, 12, 13, 5, 14, 15, 16, 7, 8, 17, 18, 19, 5, 20, 21,
+                                      22, 7,  23, 24, 25, 7, 8,  26, 27, 28, 7, 29, 30, 31};
+    alike.markPrompt(static_cast<uint32_t>(names.size()));
+    alike.append(names);
+    for (const uint32_t t : {11u, 12u, 13u, 6u, 14u, 15u, 16u, 10u, 17u, 18u, 19u, 5u, 20u, 21u, 22u, 9u, 23u, 24u, 25u})
+      alike.append({&t, 1});
+    require(proposes(alike, {10, 26, 27, 28, 9, 29}),
+            "of two old names that start alike, the longer one is proposed");
+  }
+
+  // 10. High uint32_t IDs (including >= 0x80000000 / multi-token Unicode-like sequences) and 8-token length limit.
+  {
+    const uint32_t u0 = 0x80000001u, u1 = 0xFFFFFFFEu, u2 = 0xFFFFFFFFu, u3 = 0xC3A91234u;
+    std::vector<uint32_t> prompt{200, 201, 202, u0, u1, 203, 204, 205, u0, u1, 206, 207};
+    LookupIndex hi;
+    hi.markPrompt(static_cast<uint32_t>(prompt.size()));
+    hi.append(prompt);
+    const std::vector<uint32_t> reply{200, 201, 202, u2, u3, 203, 204, 205};
+    hi.append(reply);
+    require(proposes(hi, {u2, u3, 206, 207}), "high uint32_t / Unicode token IDs rename cleanly");
+
+    // 8-token rename accepted, 9-token rename rejected.
+    std::vector<uint32_t> boundPrompt{300, 301, 302};
+    for (uint32_t i = 0; i < 8; ++i)
+      boundPrompt.push_back(400 + i);
+    boundPrompt.insert(boundPrompt.end(), {303, 304, 305});
+    for (uint32_t i = 0; i < 8; ++i)
+      boundPrompt.push_back(400 + i);
+    boundPrompt.push_back(306);
+    LookupIndex len8;
+    len8.markPrompt(static_cast<uint32_t>(boundPrompt.size()));
+    len8.append(boundPrompt);
+    std::vector<uint32_t> reply8{300, 301, 302, 500, 501, 502, 503, 504, 505, 506, 507, 303, 304, 305};
+    len8.append(reply8);
+    require(proposes(len8, {500, 501, 502, 503, 504, 505, 506, 507, 306}), "8-token rename is accepted");
+
+    std::vector<uint32_t> overPrompt{300, 301, 302};
+    for (uint32_t i = 0; i < 9; ++i)
+      overPrompt.push_back(400 + i);
+    overPrompt.insert(overPrompt.end(), {303, 304, 305});
+    for (uint32_t i = 0; i < 9; ++i)
+      overPrompt.push_back(400 + i);
+    overPrompt.push_back(306);
+    LookupIndex len9;
+    len9.markPrompt(static_cast<uint32_t>(overPrompt.size()));
+    len9.append(overPrompt);
+    std::vector<uint32_t> reply9{300, 301, 302, 500, 303, 304, 305};
+    len9.append(reply9);
+    require(proposes(len9, {400, 401, 402}), "9-token old name is not learned as a rename");
+  }
+
+  // 11. Round-robin eviction past kRenames (8 slots) and ordinary prose control.
+  {
+    std::vector<uint32_t> prompt;
+    for (uint32_t i = 0; i < 9; ++i) {
+      const uint32_t base = 1000 + i * 20;
+      prompt.insert(prompt.end(), {base, base + 1, base + 2, 2000 + i, base + 3, base + 4, base + 5});
+    }
+    prompt.insert(prompt.end(), {3000, 3001, 3002, 2000, 3003, 3004, 3005, 2008, 3006});
+    LookupIndex ev;
+    ev.markPrompt(static_cast<uint32_t>(prompt.size()));
+    ev.append(prompt);
+    for (uint32_t i = 0; i < 9; ++i) {
+      const uint32_t base = 1000 + i * 20;
+      const std::array<uint32_t, 7> step{base, base + 1, base + 2, 4000 + i, base + 3, base + 4, base + 5};
+      ev.append(step);
+    }
+    const std::array<uint32_t, 3> check{3000, 3001, 3002};
+    ev.append(check);
+    // Slot 0 (2000 -> 4000) was evicted by the 9th rename (2008 -> 4008).
+    require(proposes(ev, {2000, 3003, 3004, 3005, 4008, 3006}),
+            "9th rename evicts slot 0 round-robin while keeping the newest");
+  }
+
+  // 12. Suspend/resume replay with immutable original prompt boundary: self-copy after prompt learns nothing,
+  // while replaying the renamed reply re-learns the prompt rename identically.
+  {
+    LookupIndex resumed;
+    resumed.markPrompt(static_cast<uint32_t>(src.size()));
+    std::vector<uint32_t> full = src;
+    full.insert(full.end(), {1, 100, 101, 102, 103, 9, 104, 105, 106});
+    resumed.append(full);
+    require(proposes(resumed, {107, 9, 108, 109, 110, 111, 112, 9, 113}),
+            "resume replay with immutable original prompt boundary restores prompt renames");
+  }
+
+  // 13. Ordinary prose with no renames gives identical proposals to raw trie lookup.
+  {
+    std::vector<uint32_t> prose;
+    for (uint32_t i = 0; i < 200; ++i)
+      prose.push_back(10 + i);
+    LookupIndex marked;
+    marked.markPrompt(static_cast<uint32_t>(prose.size()));
+    marked.append(prose);
+    const std::array<uint32_t, 5> reply{999, 50, 51, 52, 53};
+    marked.append(reply);
+    std::array<uint32_t, 16> got{};
+    const auto p = marked.propose(got);
+    const auto raw = marked.proposals(16);
+    require(p.length == marked.match().length && p.count == raw.size() &&
+                std::equal(raw.begin(), raw.end(), got.begin()),
+            "ordinary prose with prompt boundary matches raw lookup identically");
+  }
+}
+
 int main(int argc, char **argv) {
   try {
     if (argc != 2)
       throw std::runtime_error("usage: lookup-proposals FIXTURE");
     nextDraftParity();
+    renameAwareCopySuffix();
     searchedSequences();
     revisitsEarlierBranches();
     longestThenMostRecent();
