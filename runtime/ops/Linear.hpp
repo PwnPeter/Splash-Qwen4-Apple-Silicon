@@ -400,6 +400,13 @@ public:
   // matrix tile, and elsewhere only lie below it. Takes a head that ranks (Projection::ranks) and plain input.
   void addRankedHead(metal::CommandGraph &graph, const LinearBuffers &buffers, const Projection &head, uint32_t rows,
                      const HeadRanks &ranks) const;
+  // Tile column width (32 or 64) when `addGreedyArgmaxHead` can fuse per-tile greedy argmax for `head` at `rows`,
+  // eliminating full-vocabulary fp32 logits DRAM writes and readback; 0 otherwise.
+  [[nodiscard]] uint32_t greedyArgmaxTileColumns(const Projection &head, uint32_t rows) const noexcept;
+  // Writes [rows][head.outputSize / tileColumns] GgufArgmaxTile partials into `buffers.output`, bit-for-bit identical
+  // to fp32 logits followed by greedy argmax.
+  void addGreedyArgmaxHead(metal::CommandGraph &graph, const LinearBuffers &buffers, const Projection &head,
+                           uint32_t rows) const;
 
   void addProjection(metal::CommandGraph &graph, metal::MetalBuffer input, const Projection &projection,
                      metal::MetalBuffer output, uint32_t rows, LinearScratch scratch = {},

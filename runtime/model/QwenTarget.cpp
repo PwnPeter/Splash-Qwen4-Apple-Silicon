@@ -113,8 +113,9 @@ const ops::Projection &QwenTarget::vocabularyProjection() const noexcept {
 void QwenTarget::addInsideCapture(metal::CommandGraph &, metal::MetalBuffer, metal::MetalBuffer) const {}
 
 void QwenTarget::addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden, metal::MetalBuffer,
-                              metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch) const {
-  addHead(graph, operators_.linear(), std::move(hidden), std::move(logits), rows, scratch, {});
+                              metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch,
+                              bool fusedGreedy) const {
+  addHead(graph, operators_.linear(), std::move(hidden), std::move(logits), rows, scratch, {}, {}, fusedGreedy);
 }
 
 void QwenTarget::prepareVerifyLane(uint32_t, uint64_t, const QwenTargetRequest &, std::span<const uint32_t>) {}
@@ -507,22 +508,30 @@ void QwenTarget::addPrefillMoeInput(PrefillStep &step, const ops::NormWeights &n
 void QwenTarget::addNormalizedHead(metal::CommandGraph &graph, const ops::Linear &linear,
                                    const ops::NormWeights &finalNorm, metal::MetalBuffer hidden,
                                    metal::MetalBuffer finalHidden, metal::MetalBuffer logits, uint32_t rows,
-                                   ops::LinearScratch scratch, const ops::HeadRanks &ranks) const {
+                                   ops::LinearScratch scratch, const ops::HeadRanks &ranks,
+                                   bool fusedGreedy) const {
   const ops::PreparedInput normalized =
       ops::Normalization::addRms(graph, {std::move(hidden), geometry_.residualElement()}, finalNorm, finalHidden,
                                  geometry_.hiddenSize, rows, scratch, linear.plan(vocabularyProjection(), rows).input());
-  addHead(graph, linear, std::move(finalHidden), std::move(logits), rows, scratch, normalized, ranks);
+  addHead(graph, linear, std::move(finalHidden), std::move(logits), rows, scratch, normalized, ranks, fusedGreedy);
 }
 
 void QwenTarget::addHead(metal::CommandGraph &graph, const ops::Linear &linear, metal::MetalBuffer input,
                          metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch,
-                         ops::PreparedInput prepared, const ops::HeadRanks &ranks) const {
+                         ops::PreparedInput prepared, const ops::HeadRanks &ranks, bool fusedGreedy) const {
   const ops::LinearBuffers buffers{.input = std::move(input), .output = logits, .scratch = scratch, .prepared = prepared};
-  if (ranks.most) linear.addRankedHead(graph, buffers, vocabularyProjection(), rows, ranks);
-  if (!ranks.most || graph.preparesAlternates())
-    linear.add(graph, buffers, vocabularyProjection(), linear.plan(vocabularyProjection(), rows));
-  if (geometry_.finishesLogits())
-    ops::LogitFinish::add(graph, std::move(logits), geometry_.vocabularySize, rows, geometry_.logitFinish(), ranks.rows);
+  const uint32_t tileCols = fusedGreedy && !ranks.most && !geometry_.finishesLogits()
+                                ? linear.greedyArgmaxTileColumns(vocabularyProjection(), rows)
+                                : 0;
+  if (tileCols) linear.addGreedyArgmaxHead(graph, buffers, vocabularyProjection(), rows);
+  if (!tileCols || graph.preparesAlternates()) {
+    if (ranks.most) linear.addRankedHead(graph, buffers, vocabularyProjection(), rows, ranks);
+    if (!ranks.most || graph.preparesAlternates())
+      linear.add(graph, buffers, vocabularyProjection(), linear.plan(vocabularyProjection(), rows));
+    if (geometry_.finishesLogits())
+      ops::LogitFinish::add(graph, std::move(logits), geometry_.vocabularySize, rows, geometry_.logitFinish(),
+                            ranks.rows);
+  }
 }
 
 void QwenTarget::addCapture(metal::CommandGraph &graph, uint32_t slot, metal::MetalBuffer output,
@@ -577,9 +586,10 @@ public:
   }
 
   void addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden, metal::MetalBuffer finalHidden,
-                    metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch) const override {
+                    metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch,
+                    bool fusedGreedy = false) const override {
     addNormalizedHead(graph, operators_.linear(), weights_.finalNorm, std::move(hidden), std::move(finalHidden),
-                      std::move(logits), rows, scratch);
+                      std::move(logits), rows, scratch, {}, fusedGreedy);
   }
 
 private:
@@ -618,7 +628,7 @@ private:
     const metal::MetalBuffer hidden = step.buffers.hidden[geometry_.layers & 1];
     if (const QwenTargetDecodeBuffers *d = step.decode)
       addNormalizedHead(step.graph, linear(step), weights_.finalNorm, hidden, d->finalHidden, d->logits, step.rows,
-                        step.buffers.linearScratch, d->ranks);
+                        step.buffers.linearScratch, d->ranks, d->fusedGreedy);
     return hidden;
   }
 

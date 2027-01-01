@@ -2085,6 +2085,49 @@ void floatSegmentGrids(metal::MetalBackend &backend) {
   }
 }
 
+void fusedGreedyArgmaxPlans() {
+  constexpr uint32_t kVocab = 248320, kHidden = 2048;
+  auto headOf = [](uint32_t fmt, FloatOutput dst = FloatOutput::Float32) {
+    Projection p(kVocab, kHidden, BlockWeights{{QuantizedSegment::planes(fmt, kVocab, kHidden, {}, {}, {})}});
+    p.destination = dst;
+    return p;
+  };
+  const Projection q6k = headOf(GGUF_FMT_Q6K), q4k = headOf(GGUF_FMT_Q4K), bf16Out = headOf(GGUF_FMT_Q6K, FloatOutput::BFloat16);
+  const Linear apple9 = gpu(9, 10, StepKind::Decode);
+  const Linear apple10 = gpu(10, 20, StepKind::Decode);
+  // Apple9 M4: column tile (32 cols) for rows=1..2, register tile (64 cols) for rows=3..32, fallback past 32.
+  require(apple9.greedyArgmaxTileColumns(q6k, 1) == GGUF_COLUMN_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 2) == GGUF_COLUMN_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 3) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 8) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 16) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 24) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 32) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(q6k, 33) == 0 &&
+              apple9.greedyArgmaxTileColumns(q4k, 16) == GGUF_TILE_COLUMNS &&
+              apple9.greedyArgmaxTileColumns(bf16Out, 8) == 0,
+          "Apple9 fused greedy argmax tile columns mismatch");
+  // Apple10 M5: column tile (32 cols) for rows=1..2, matrix tile (32 cols) for rows=3..32 (unlocking S>16).
+  require(apple10.greedyArgmaxTileColumns(q6k, 1) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 2) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 8) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 16) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 24) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 32) == GGUF_COLUMN_COLUMNS &&
+              apple10.greedyArgmaxTileColumns(q6k, 33) == 0,
+          "Apple10 fused greedy argmax tile columns mismatch");
+  // Split/leading/LoRA heads fall back cleanly.
+  QuantizedSegment splitSeg = QuantizedSegment::planes(GGUF_FMT_Q6K, kVocab, kHidden, {}, {}, {});
+  splitSeg.codes = QuantizedSegment::Codes::Split;
+  Projection split(kVocab, kHidden, BlockWeights{{splitSeg}});
+  split.destination = FloatOutput::Float32;
+  Projection adapted = q6k;
+  adapted.lora.rank = 8;
+  require(apple9.greedyArgmaxTileColumns(split, 8) == 0 && apple10.greedyArgmaxTileColumns(split, 8) == 0 &&
+              apple9.greedyArgmaxTileColumns(adapted, 8) == 0,
+          "split or adapted head did not fall back from fused greedy argmax");
+}
+
 int main(int argc, char **argv) {
   try {
     require(argc == 2, "usage: linear-plan <production.metallib|--cpu>");
@@ -2105,6 +2148,7 @@ int main(int argc, char **argv) {
     prefillInt8Rule();
     loraShapes();
     loraSums();
+    fusedGreedyArgmaxPlans();
     if (std::string_view(argv[1]) == "--cpu") {
       std::cout << "Linear CPU plans: PASS\n";
       return 0;

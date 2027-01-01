@@ -908,6 +908,68 @@ void Linear::addRankedHead(metal::CommandGraph &graph, const LinearBuffers &b, c
   specializeFormats(graph, std::array{&s});
 }
 
+uint32_t Linear::greedyArgmaxTileColumns(const Projection &head, uint32_t rows) const noexcept {
+  if (!rows || rows > kMaximumRegisterRows || head.destination != FloatOutput::Float32 || head.lora || head.rotation ||
+      head.planeInputs() || head.blocks().segments.size() != 1)
+    return 0;
+  const QuantizedSegment &s = head.blocks().segments.front();
+  if (s.isFloat() || s.isTrellis() || s.layout != QuantizedSegment::Layout::Planes || s.columnOffset != 0 ||
+      s.outputSize != head.outputSize ||
+      (s.codes != QuantizedSegment::Codes::Whole && s.codes != QuantizedSegment::Codes::Uniform))
+    return 0;
+  const LinearPlan p = plan(head, rows);
+  if (p.configuration().splits != 1) return 0;
+  switch (p.configuration().tile) {
+  case LinearTile::GgufColumn:
+    return rows <= GGUF_COLUMN_ROWS ? GGUF_COLUMN_COLUMNS : 0;
+  case LinearTile::GgufRegister:
+    return calibration_.matmulLanes == MatmulLanes::Pairs && quant_register_tensor(s.formatId, s.inputSize)
+               ? GGUF_TILE_COLUMNS
+               : 0;
+  case LinearTile::GgufMatrix:
+    return calibration_.matmulLanes == MatmulLanes::Quads && rows <= kMatrixGroupRows ? GGUF_COLUMN_COLUMNS : 0;
+  default:
+    return 0;
+  }
+}
+
+void Linear::addGreedyArgmaxHead(metal::CommandGraph &graph, const LinearBuffers &b, const Projection &head,
+                                 uint32_t rows) const {
+  const uint32_t tileCols = greedyArgmaxTileColumns(head, rows);
+  if (!tileCols) throw std::invalid_argument("invalid fused greedy argmax head");
+  const LinearPlan p = plan(head, rows);
+  const QuantizedSegment &s = head.blocks().segments.front();
+  const uint32_t n = head.outputSize, k = head.inputSize, tiles = n / tileCols;
+  requireSegmentPlanes(s, "greedy argmax head");
+  requireBytes(b.input, uint64_t{p.storageRows()} * k * 2, "greedy argmax head input");
+  requireBytes(b.output, uint64_t{p.storageRows()} * tiles * sizeof(GgufArgmaxTile), "greedy argmax head output");
+  if (p.configuration().tile == LinearTile::GgufColumn) {
+    graph.add("gguf_column_argmax", {b.input, s.plane0, s.plane1Slot(), s.meta, b.output},
+              GgufColumnParams{rows, k, n, 0, s.kernelFormat(), 1}, {tiles, 1, 1}, {GGUF_COLUMN_THREADS, 1, 1});
+    specializeFormats(graph, std::array{&s});
+    return;
+  }
+  if (p.configuration().tile == LinearTile::GgufRegister) {
+    const uint32_t lanes = tableTiles(rows);
+    requireTableScratch(b.scratch, LinearInput::Table16, k, rows);
+    if (b.prepared.layout != LinearInput::Table16 || !b.prepared.source.sameView(b.input))
+      graph.add("decode_linear_gguf_prepare", {b.input, b.scratch.input, b.scratch.sums}, k,
+                {k / 32, lanes, 1}, {128, 1, 1});
+    const auto [partials, counters] = splitScratch(b, 1);
+    graph.add(std::string("gguf_decode_sg_") + s.name() + "_l" + std::to_string(lanes),
+              {b.scratch.input, b.scratch.sums, s.plane0, s.plane1Slot(), s.meta, b.output, partials, counters,
+               b.output},
+              GgufDecodeParams{k, 1, n, 0}, {tiles, 1, 1}, {GGUF_REGISTER_THREADS, 1, 1});
+    graph.specialize({{GGUF_CONSTANT_DECODE_EPILOGUE, GGUF_DECODE_ARGMAX}});
+    return;
+  }
+  requireQuadLanes(calibration_);
+  const uint32_t storage = matrixStorageRows(rows);
+  graph.add("gguf_matrix_argmax_m" + std::to_string(storage), {b.input, s.plane0, s.plane1Slot(), s.meta, b.output},
+            GgufColumnParams{rows, k, n, 0, s.kernelFormat(), 1}, {tiles, 1, 1}, {GGUF_COLUMN_THREADS, 1, 1});
+  specializeFormats(graph, std::array{&s});
+}
+
 // Float segments run over the step's rows, whatever the rows of the plan's tiles.
 void Linear::addGgufFloatSegments(metal::CommandGraph &graph, const LinearBuffers &b,
                                     const Projection &p, const LinearPlan &plan) const {

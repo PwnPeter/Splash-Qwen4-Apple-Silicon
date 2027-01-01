@@ -1,3 +1,4 @@
+#include "metal/abi/Gguf.h"
 #include "metal/abi/KernelABI.h"
 #include "metal/kernels/common/logit_key.h"
 
@@ -1523,6 +1524,52 @@ kernel void decode_sample_argmax_reduce(
   const uint token = argmax_reduce(partial_values, partial_indices, s, lane);
   if (lane == 0)
     tokens[s] = token;
+}
+
+// Single-pass reduction of per-tile greedy argmax partials emitted by fused LM-head kernels (gguf_column_argmax,
+// gguf_decode_sg_* [GGUF_DECODE_ARGMAX], gguf_matrix_argmax_m16/m32). Matches argmax_shard + argmax_reduce bit for bit.
+kernel void decode_sample_argmax_tiles(
+    device const GgufArgmaxTile *tiles [[buffer(0)]],
+    device uint *tokens [[buffer(1)]],
+    device const SplashLaneRows *lane_rows [[buffer(2)]],
+    constant TargetTileArgmaxParams &params [[buffer(3)]],
+    uint2 group [[threadgroup_position_in_grid]],
+    uint thread_index [[thread_index_in_threadgroup]]) {
+  threadgroup float group_values[8];
+  threadgroup uint group_indices[8];
+  const uint batch = group.y, index = group.x;
+  if (index >= lane_rows[batch].rows)
+    return;
+  const uint s = selected_logits_row(lane_rows, batch, index);
+  device const GgufArgmaxTile *row = tiles + ulong(s) * params.tile_count;
+  float best = -INFINITY;
+  uint best_index = 0xffffffffu;
+  for (uint t = thread_index; t < params.tile_count; t += 256) {
+    const GgufArgmaxTile entry = row[t];
+    if (entry.index < params.vocabulary &&
+        (best_index == 0xffffffffu || entry.value > best ||
+         (entry.value == best && entry.index < best_index))) {
+      best = entry.value;
+      best_index = entry.index;
+    }
+  }
+  const uint lane = thread_index & 31;
+  const uint simd_group = thread_index >> 5;
+  const float simd_best = simd_max(best);
+  const uint simd_index = simd_min(best_index != 0xffffffffu && best == simd_best ? best_index : 0xffffffffu);
+  if (lane == 0) {
+    group_values[simd_group] = simd_best;
+    group_indices[simd_group] = simd_index;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (simd_group == 0) {
+    const float value = lane < 8 ? group_values[lane] : -INFINITY;
+    const uint cand = lane < 8 ? group_indices[lane] : 0xffffffffu;
+    const float group_best = simd_max(value);
+    const uint chosen = simd_min(cand != 0xffffffffu && value == group_best ? cand : 0xffffffffu);
+    if (lane == 0)
+      tokens[s] = chosen;
+  }
 }
 
 // Past its thinking cutoff, a lane's row selects the end token of its depth past the cut (ThinkingCutoffParams);

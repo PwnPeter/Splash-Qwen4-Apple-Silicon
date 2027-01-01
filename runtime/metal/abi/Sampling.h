@@ -50,6 +50,15 @@ struct SampleFirstRowsParams {
 static_assert(sizeof(SampleFirstRowsParams) == 4 * SPLASH_MAXIMUM_BATCH_WIDTH,
               "First-token row parameters are the same size on both sides");
 
+// Parameters for reducing per-tile greedy argmax partials emitted by fused LM-head kernels.
+struct TargetTileArgmaxParams {
+  uint32_t tile_count;
+  uint32_t vocabulary;
+};
+
+static_assert(sizeof(TargetTileArgmaxParams) == 8,
+              "Target tile argmax parameters are 8 bytes on both sides");
+
 // Of a shard's admitted tokens: `sum` adds up exp((logit - maximum) / temperature).
 struct TargetShardMass {
   float maximum;

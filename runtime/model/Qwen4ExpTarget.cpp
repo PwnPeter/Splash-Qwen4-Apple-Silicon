@@ -505,7 +505,8 @@ metal::MetalBuffer Qwen4ExpTarget::addPrefillEnd(PrefillStep &step) const {
     const ops::Linear &linear = this->linear(step);
     addHead(step.graph, linear, d->finalHidden, d->logits, step.rows, step.buffers.linearScratch,
             addMix(step, weights_.finalHyper, d->finalHidden, branches, {},
-                   linear.plan(vocabularyProjection(), step.rows).input()), d->ranks);
+                   linear.plan(vocabularyProjection(), step.rows).input()),
+            d->ranks, d->fusedGreedy);
     return d->finalHidden;
   }
   // The arena puts Hidden1 over Normalized, which the last layer's experts have read before this mix writes there.

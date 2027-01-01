@@ -310,6 +310,8 @@ struct QwenTargetDecodeBuffers final {
   metal::MetalBuffer logits;
   // Empty where a selection reads every logit.
   ops::HeadRanks ranks{};
+  // Emit per-tile GgufArgmaxTile partials instead of full logits when plain greedy selection can fuse argmax.
+  bool fusedGreedy = false;
 };
 
 // With `decode` a decode step: its sequences are the lanes, whose rows the device places.
@@ -456,7 +458,7 @@ public:
   // they are: a family whose layers do not end in the final norm norms them into finalHidden first.
   virtual void addHeadBatch(metal::CommandGraph &graph, metal::MetalBuffer hidden,
                             metal::MetalBuffer finalHidden, metal::MetalBuffer logits,
-                            uint32_t rows, ops::LinearScratch scratch) const;
+                            uint32_t rows, ops::LinearScratch scratch, bool fusedGreedy = false) const;
   // The inputs a family makes itself of the verify rows the draft's selector writes.
   virtual void addVerifyInput(metal::CommandGraph &graph, const QwenVerifyInput &input) const;
   void addEmbedding(metal::CommandGraph &graph, metal::MetalBuffer tokens,
@@ -711,10 +713,11 @@ protected:
                           metal::MetalBuffer output) const;
   void addNormalizedHead(metal::CommandGraph &graph, const ops::Linear &linear, const ops::NormWeights &finalNorm,
                          metal::MetalBuffer hidden, metal::MetalBuffer finalHidden, metal::MetalBuffer logits,
-                         uint32_t rows, ops::LinearScratch scratch, const ops::HeadRanks &ranks = {}) const;
+                         uint32_t rows, ops::LinearScratch scratch, const ops::HeadRanks &ranks = {},
+                         bool fusedGreedy = false) const;
   void addHead(metal::CommandGraph &graph, const ops::Linear &linear, metal::MetalBuffer input,
                metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch,
-               ops::PreparedInput prepared, const ops::HeadRanks &ranks = {}) const;
+               ops::PreparedInput prepared, const ops::HeadRanks &ranks = {}, bool fusedGreedy = false) const;
   [[nodiscard]] const ops::Linear &linear(const PrefillStep &step) const noexcept {
     return step.decode ? operators_.decodeLinear() : operators_.linear();
   }

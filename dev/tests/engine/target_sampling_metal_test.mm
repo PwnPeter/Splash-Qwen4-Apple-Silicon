@@ -1332,6 +1332,76 @@ void rankedRows(MetalBackend &backend) {
   require(!open[open.size() - 2] && open.back() == ~0U, "a row that keeps every token searched for its last");
 }
 
+// Fused per-tile greedy argmax reduction (decode_sample_argmax_tiles) matches CPU argmax bit for bit,
+// including ties, +inf, -inf, -0/+0, -FLT_MAX and all-NaN rows, and takesFusedGreedy gates policies strictly.
+void fusedArgmaxTiles(MetalBackend &backend) {
+  const auto ok = [](const SamplingPolicy &p) { return Sampling::takesFusedGreedy({&p, 1}); };
+  const std::array<uint32_t, 1> cutoffEnd{5};
+  require(ok({}) && ok({.thinkingCutoff = ThinkingCutoff{.row = 0, .end = cutoffEnd}}) &&
+              !ok({.temperature = 0.8F}) && !ok({.constrained = true}) && !ok({.excludesStopTokens = true}) &&
+              !ok({.penalties = {.presence = 0.5F}}) && !ok({.excludedToken = 7}),
+          "Sampling::takesFusedGreedy misclassified policy");
+  constexpr uint32_t kTiles = 3880, kTileWidth = 64, kVocab = kTiles * kTileWidth, kLanes = 2, kRows = 8;
+  Sampling sampling(kVocab);
+  MetalBuffer tilesBuf = allocate(backend, uint64_t{kRows} * kTiles * sizeof(GgufArgmaxTile));
+  MetalBuffer outBuf = allocate(backend, uint64_t{kRows} * sizeof(uint32_t));
+  MetalBuffer laneBuf = allocate(backend, uint64_t{kLanes} * sizeof(LaneRows));
+  auto *tiles = static_cast<GgufArgmaxTile *>(tilesBuf.contents());
+  auto *laneRows = static_cast<LaneRows *>(laneBuf.contents());
+  laneRows[0] = {0, 5};
+  laneRows[1] = {5, 3};
+  Random random(9917);
+  std::vector<uint32_t> expected(kRows);
+  for (uint32_t r = 0; r < kRows; ++r) {
+    for (uint32_t t = 0; t < kTiles; ++t) tiles[r * kTiles + t] = {-INFINITY, SPLASH_NO_TOKEN};
+    if (r == 0) {
+      expected[r] = SPLASH_NO_TOKEN;
+    } else if (r == 1) {
+      tiles[r * kTiles + 3000] = {-kFloatMax, 3000 * kTileWidth + 17};
+      expected[r] = 3000 * kTileWidth + 17;
+    } else if (r == 2) {
+      tiles[r * kTiles + 123] = {7.5F, 123 * kTileWidth + 5};
+      tiles[r * kTiles + 3500] = {7.5F, 3500 * kTileWidth + 1};
+      expected[r] = 123 * kTileWidth + 5;
+    } else if (r == 3) {
+      tiles[r * kTiles + 900] = {INFINITY, 900 * kTileWidth + 40};
+      tiles[r * kTiles + 12] = {INFINITY, 12 * kTileWidth + 63};
+      expected[r] = 12 * kTileWidth + 63;
+    } else if (r == 4) {
+      tiles[r * kTiles + 500] = {-0.0F, 500 * kTileWidth + 2};
+      tiles[r * kTiles + 700] = {+0.0F, 700 * kTileWidth + 1};
+      expected[r] = 500 * kTileWidth + 2;
+    } else {
+      float best = -INFINITY;
+      uint32_t bestIdx = SPLASH_NO_TOKEN;
+      for (uint32_t t = 0; t < kTiles; ++t) {
+        const float v = random.unit() * 10.0F;
+        const uint32_t idx = t * kTileWidth + (random.next() % kTileWidth);
+        tiles[r * kTiles + t] = {v, idx};
+        if (bestIdx == SPLASH_NO_TOKEN || v > best || (v == best && idx < bestIdx)) {
+          best = v;
+          bestIdx = idx;
+        }
+      }
+      expected[r] = bestIdx;
+    }
+  }
+  const std::array<SamplingPolicy, kLanes> policies{};
+  SamplingBuffers buffers{};
+  buffers.logits = tilesBuf;
+  buffers.outputTokens = outBuf;
+  buffers.laneRows = laneBuf;
+  buffers.argmaxTiles = kTiles;
+  CommandGraph graph;
+  sampling.addVerify(graph, policies, buffers, {kLanes, kRows, 5}, StopTokens{}, {});
+  require(graph.dispatches().size() == 1 && graph.dispatches().front().pipelineName == "decode_sample_argmax_tiles",
+          "fused greedy verify did not emit single decode_sample_argmax_tiles dispatch");
+  static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
+  const auto *got = static_cast<const uint32_t *>(outBuf.contents());
+  for (uint32_t r = 0; r < kRows; ++r)
+    require(got[r] == expected[r], "decode_sample_argmax_tiles mismatch at row " + std::to_string(r));
+}
+
 // Greedy lanes and sampled ones of top-k 1 must select a CPU argmax. The logits differ below the bf16 spacing of their
 // values: read rounded, they would tie.
 void targetTop1(MetalBackend &backend, uint32_t vocabulary, uint32_t lanes) {
@@ -2929,6 +2999,8 @@ int main(int argc, char **argv) {
     extremeSearches(backend);
     stage = "ranked rows";
     rankedRows(backend);
+    stage = "fused argmax tiles";
+    fusedArgmaxTiles(backend);
     stage = "packed lanes of mixed row counts";
     packedLanes(backend);
     stage = "the end of strict thinking";

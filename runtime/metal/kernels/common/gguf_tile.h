@@ -7,6 +7,12 @@
 // What the GGUF tiles of a projection (ops::Linear) do to a finished fp32 sum.
 enum GgufEpilogue : ushort { EpNone, EpResidual, EpUpWithGate, EpHyperLow, EpClampedSquare };
 
+// Matches sampling.metal's unselectable_logit: NaN and -infinity are unselectable, +infinity is selectable.
+inline bool gguf_unselectable_logit(float value) {
+  const uint bits = as_type<uint>(value);
+  return (bits & 0x7fffffffu) > 0x7f800000u || bits == 0xff800000u;
+}
+
 // EpUpWithGate: aux holds the gate. EpHyperLow: a hyper-connection mix's low step, as hyper_connection_low computes it.
 template <GgufEpilogue Ep, class Out = bfloat> inline Out gguf_epilogue(float v, device const bfloat *aux, ulong at) {
   if constexpr (Ep == EpResidual) v += float(aux[at]);

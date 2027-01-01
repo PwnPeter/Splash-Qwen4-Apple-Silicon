@@ -345,6 +345,58 @@ inline void decode(device const bfloat *table, device const float *sums, device 
         for (uint i = 0; i < 2; ++i) take(r * 8 + fn + i, sg * GGUF_REGISTER_COLUMNS + nf * 8 + fm, acc[r][nf][i]);
   };
   if (splits == 1) {
+    if (epilogue == GGUF_DECODE_ARGMAX) {
+      // Reuse dead coefs storage (at least 64 * 4 = 256 B = 4 simdgroups * 8 rows * 8 B) for the per-tile argmax.
+      static_assert(kCoefs<F> * sizeof(C) >= 4u * 8u * sizeof(GgufArgmaxTile),
+                    "tile argmax scratch fits inside dead coefs");
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+      threadgroup GgufArgmaxTile *tg_max = reinterpret_cast<threadgroup GgufArgmaxTile *>(coefs);
+      const uint tiles = stride / GGUF_TILE_COLUMNS;
+      const uint tile_index = column0 / GGUF_TILE_COLUMNS;
+      device GgufArgmaxTile *tile_out = reinterpret_cast<device GgufArgmaxTile *>(out);
+#pragma unroll
+      for (uint r = 0; r < L; ++r) {
+        if (r > 0) threadgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+        for (uint i = 0; i < 2; ++i) {
+          const uint col0 = column0 + sg * GGUF_REGISTER_COLUMNS + fm;
+          const uint col1 = col0 + 8u;
+          const float v0 = acc[r][0][i], v1 = acc[r][1][i];
+          const bool ok0 = !gguf_unselectable_logit(v0), ok1 = !gguf_unselectable_logit(v1);
+          float val = ok0 ? v0 : -INFINITY;
+          uint idx = ok0 ? col0 : 0xffffffffu;
+          if (ok1 && (idx == 0xffffffffu || v1 > val || (v1 == val && col1 < idx))) {
+            val = v1;
+            idx = col1;
+          }
+          // Lanes sharing fn differ only in bits 1, 2 and 4 (fm); XOR-butterfly reduces all 8 lanes per row.
+#pragma unroll
+          for (uint mask = 2u; mask <= 16u; mask = (mask == 4u ? 16u : mask * 2u)) {
+            const float ov = simd_shuffle_xor(val, ushort(mask));
+            const uint oi = simd_shuffle_xor(idx, ushort(mask));
+            if (oi != 0xffffffffu && (idx == 0xffffffffu || ov > val || (ov == val && oi < idx))) {
+              val = ov;
+              idx = oi;
+            }
+          }
+          if (fm == 0) tg_max[sg * 8u + fn + i] = {val, idx};
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < 8u) {
+          GgufArgmaxTile best = tg_max[tid];
+#pragma unroll
+          for (uint s = 1; s < 4u; ++s) {
+            const GgufArgmaxTile cand = tg_max[s * 8u + tid];
+            if (cand.index != 0xffffffffu &&
+                (best.index == 0xffffffffu || cand.value > best.value ||
+                 (cand.value == best.value && cand.index < best.index)))
+              best = cand;
+          }
+          tile_out[ulong(r * 8u + tid) * tiles + tile_index] = best;
+        }
+      }
+      return;
+    }
     each(store);
     return;
   }

@@ -247,7 +247,7 @@ metal::MetalBuffer NemoChonkTarget::addPrefillEnd(PrefillStep &step) const {
       ops::StreamMix::add(step.graph, step.scratch.streams, pass, streamShape(step), step.outputRows())[0];
   addReadRows(step, output, output);
   addDraftCapture(step, geometry_.layers, output);
-  if (d) addHead(step.graph, linear(step), output, d->logits, step.rows, b.linearScratch, prepared, d->ranks);
+  if (d) addHead(step.graph, linear(step), output, d->logits, step.rows, b.linearScratch, prepared, d->ranks, d->fusedGreedy);
   return output;
 }
 

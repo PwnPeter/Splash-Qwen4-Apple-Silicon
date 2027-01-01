@@ -109,6 +109,14 @@ uint32_t Sampling::ranks(std::span<const SamplingPolicy> policies) noexcept {
   return most;
 }
 
+bool Sampling::takesFusedGreedy(std::span<const SamplingPolicy> policies) noexcept {
+  if (policies.empty()) return false;
+  return std::ranges::all_of(policies, [](const SamplingPolicy &policy) {
+    return !policy.samples() && !policy.constrained && !policy.excludesStopTokens && !policy.penalties.active() &&
+           policy.excludedToken == SPLASH_NO_TOKEN;
+  });
+}
+
 void Sampling::rebuildPenaltyWords(std::span<uint32_t> words,
                                    std::span<const uint32_t> history,
                                    uint64_t generatedTokens,
@@ -261,12 +269,18 @@ TargetSamplingParams Sampling::selection(std::span<const SamplingPolicy> policie
   }
   const uint64_t end = rows.end;
   const SamplingWorkspace space = workspace(static_cast<uint32_t>(end));
-  requireBytes(buffers.logits, end * vocabulary_ * sizeof(float), "sampling logits");
+  if (buffers.argmaxTiles) {
+    if (!takesFusedGreedy(policies) || params.ranked)
+      throw std::invalid_argument("fused tile argmax requires plain greedy unranked policies");
+    requireBytes(buffers.logits, end * buffers.argmaxTiles * sizeof(GgufArgmaxTile), "sampling argmax tiles");
+  } else {
+    requireBytes(buffers.logits, end * vocabulary_ * sizeof(float), "sampling logits");
+    requireBytes(buffers.argmaxValues, space.argmaxValuesBytes, "argmax value");
+    requireBytes(buffers.argmaxIndices, space.argmaxIndicesBytes, "argmax index");
+  }
   requireBytes(buffers.constraintMasks, maskEnd * sizeof(uint32_t), "constraint mask");
   requireBytes(buffers.outputTokens, end * sizeof(uint32_t), "sampled token");
   requireBytes(buffers.laneRows, uint64_t{lanes} * sizeof(LaneRows), "sampling lane rows");
-  requireBytes(buffers.argmaxValues, space.argmaxValuesBytes, "argmax value");
-  requireBytes(buffers.argmaxIndices, space.argmaxIndicesBytes, "argmax index");
   if (params.ranked) {
     if (!ranks(policies)) throw std::invalid_argument("a selection from a ranked head takes the greatest logits alone");
     requireBytes(buffers.ranks, end * sizeof(GgufRankedRow), "ranked row");
@@ -283,33 +297,39 @@ void Sampling::addSelection(metal::CommandGraph &graph, const TargetSamplingPara
                             std::span<const SamplingPolicy> policies, const SamplingBuffers &buffers,
                             const TargetRows &rows) const {
   const uint32_t lanes = static_cast<uint32_t>(policies.size());
-  // An exclusion runs before any kernel selects.
-  if (std::ranges::any_of(policies, [](const SamplingPolicy &p) { return p.excludedToken != SPLASH_NO_TOKEN; })) {
-    if (rows.laneCap > 1)
-      requireBytes(buffers.inputTokens, rows.end * sizeof(uint32_t), "verify input token");
-    requireBytes(buffers.treeRows, rows.end * sizeof(TreeRow), "verify tree row");
-    graph.add("decode_sample_exclude", {buffers.logits, buffers.laneRows, buffers.inputTokens, buffers.treeRows},
-              excludedTokens(policies, vocabulary_), {lanes, 1, 1}, {1, 1, 1});
-  }
-  // Each kernel runs over every lane; its groups past a lane's rows, and a draw's of a greedy lane, return at once.
   const uint32_t most = rows.laneCap;
-  if (std::ranges::any_of(policies, &SamplingPolicy::samples)) {
-    const metal::MetalBuffer &ranks = buffers.ranks ? buffers.ranks : buffers.laneRows;
-    graph.add("decode_sample_mass_sharded",
-              {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.laneRows, ranks}, params,
-              {most * kTargetShards, lanes, 1});
-    graph.add("decode_sample_vocabulary_search",
-              {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.vocabularyRows,
-               buffers.laneRows, ranks},
-              params, {most, lanes, 1}, {kVocabularyThreads, 1, 1});
+  if (buffers.argmaxTiles) {
+    graph.add("decode_sample_argmax_tiles",
+              {buffers.logits, buffers.outputTokens, buffers.laneRows},
+              TargetTileArgmaxParams{buffers.argmaxTiles, vocabulary_}, {most, lanes, 1}, {256, 1, 1});
+  } else {
+    // An exclusion runs before any kernel selects.
+    if (std::ranges::any_of(policies, [](const SamplingPolicy &p) { return p.excludedToken != SPLASH_NO_TOKEN; })) {
+      if (rows.laneCap > 1)
+        requireBytes(buffers.inputTokens, rows.end * sizeof(uint32_t), "verify input token");
+      requireBytes(buffers.treeRows, rows.end * sizeof(TreeRow), "verify tree row");
+      graph.add("decode_sample_exclude", {buffers.logits, buffers.laneRows, buffers.inputTokens, buffers.treeRows},
+                excludedTokens(policies, vocabulary_), {lanes, 1, 1}, {1, 1, 1});
+    }
+    // Each kernel runs over every lane; its groups past a lane's rows, and a draw's of a greedy lane, return at once.
+    if (std::ranges::any_of(policies, &SamplingPolicy::samples)) {
+      const metal::MetalBuffer &ranks = buffers.ranks ? buffers.ranks : buffers.laneRows;
+      graph.add("decode_sample_mass_sharded",
+                {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.laneRows, ranks}, params,
+                {most * kTargetShards, lanes, 1});
+      graph.add("decode_sample_vocabulary_search",
+                {buffers.logits, buffers.constraintMasks, buffers.partialMasses, buffers.vocabularyRows,
+                 buffers.laneRows, ranks},
+                params, {most, lanes, 1}, {kVocabularyThreads, 1, 1});
+    }
+    graph.add("decode_sample_argmax_sharded",
+              {buffers.logits, buffers.constraintMasks, buffers.vocabularyRows, buffers.argmaxValues,
+               buffers.argmaxIndices, buffers.laneRows, buffers.treeRows},
+              params, {most * kTargetShards, lanes, 1});
+    graph.add("decode_sample_argmax_reduce",
+              {buffers.argmaxValues, buffers.argmaxIndices, buffers.outputTokens, buffers.laneRows}, {most, lanes, 1},
+              {32, 1, 1});
   }
-  graph.add("decode_sample_argmax_sharded",
-            {buffers.logits, buffers.constraintMasks, buffers.vocabularyRows, buffers.argmaxValues,
-             buffers.argmaxIndices, buffers.laneRows, buffers.treeRows},
-            params, {most * kTargetShards, lanes, 1});
-  graph.add("decode_sample_argmax_reduce",
-            {buffers.argmaxValues, buffers.argmaxIndices, buffers.outputTokens, buffers.laneRows}, {most, lanes, 1},
-            {32, 1, 1});
   const ThinkingCutoffs cutoffs = thinkingCutoffs(policies, vocabulary_, rows.laneCap, params.mask_row);
   if (!cutoffs.cuts)
     return;

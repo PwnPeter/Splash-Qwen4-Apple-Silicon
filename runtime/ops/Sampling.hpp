@@ -111,6 +111,9 @@ struct SamplingBuffers final {
   metal::MetalBuffer cutoffTokens;
   // HeadRanks::rows of a ranked head's logits, else empty.
   metal::MetalBuffer ranks{};
+  // Nonzero when `logits` holds per-tile GgufArgmaxTile partials from Linear::addGreedyArgmaxHead instead of full
+  // fp32 logits; value is the number of tiles per row.
+  uint32_t argmaxTiles = 0;
 };
 
 struct AcceptanceBuffers final {
@@ -135,6 +138,9 @@ public:
 
   // How many of a row's greatest logits the lanes' selections read; 0 where one may read past GGUF_RANKED_TOKENS.
   [[nodiscard]] static uint32_t ranks(std::span<const SamplingPolicy> policies) noexcept;
+  // True when every lane is plain greedy (no sampling, constraints, penalties, stop-token exclusion or excluded token)
+  // and can reduce per-tile GgufArgmaxTile partials directly without materializing full-vocabulary logits.
+  [[nodiscard]] static bool takesFusedGreedy(std::span<const SamplingPolicy> policies) noexcept;
 
   // Rebuilds a request's penalty words from its history: its prompt, then its generatedTokens outputs.
   // Every token must be inside the vocabulary.

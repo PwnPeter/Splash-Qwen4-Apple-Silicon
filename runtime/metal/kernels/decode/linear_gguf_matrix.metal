@@ -117,6 +117,34 @@ inline void project(device const bfloat *input, Planes planes, device const bflo
   split_release(counter, tid);
 }
 
+// Fused greedy argmax over each 32-column tile (unsplit): each simdgroup already owns all 32 columns of its row,
+// so per-tile argmax needs zero barriers or extra threadgroup memory and matches gguf_matrix_a_f32 bit for bit.
+template <ushort Fragments>
+inline void project_argmax(device const bfloat *input, Planes planes, device GgufArgmaxTile *output,
+                           const GgufColumnParams p, uint tile, uint sg, uint lane, threadgroup Shared &shared) {
+  const uint K = p.input_size, groups = K / 32, live = p.rows;
+  const uint column0 = tile * GGUF_COLUMN_COLUMNS, destination0 = p.out_offset + column0;
+  const uint tiles = p.out_stride / GGUF_COLUMN_COLUMNS;
+  const uint tile_index = destination0 / GGUF_COLUMN_COLUMNS;
+  float own[Fragments][kOutputs];
+  output_formats<float>()(p.format, [&](auto f) {
+    tile_sums<decltype(f), Fragments, false>(input, K, planes, column0, 0, groups, live, sg, lane, shared, own);
+  });
+#pragma unroll
+  for (ushort fi = 0; fi < Fragments; ++fi)
+#pragma unroll
+    for (uint o = 0; o < kOutputs; ++o) {
+      const uint row = fi * GGUF_FRAGMENT_ROWS + o * GGUF_COLUMN_SPLITS + sg;
+      if (row >= live) continue;
+      const float v = own[fi][o];
+      const bool ok = !gguf_unselectable_logit(v);
+      const float cand = ok ? v : -INFINITY;
+      const float best = simd_max(cand);
+      const uint idx = simd_min(ok && cand == best ? destination0 + lane : 0xffffffffu);
+      if (lane == 0) output[ulong(row) * tiles + tile_index] = {best, idx};
+    }
+}
+
 struct RankedRow {
   atomic_uint floor;
   float norm;
@@ -401,6 +429,15 @@ inline void project_trellis(device const bfloat *input, device const uint *tiles
 GGUF_MATRIX_RANKED(gguf_matrix_ranked_m16, 1)
 GGUF_MATRIX_RANKED(gguf_matrix_ranked_m32, 2)
 #undef GGUF_MATRIX_RANKED
+#define GGUF_MATRIX_ARGMAX(Name, F)                                                                            \
+  kernel void Name(GGUF_MATRIX_ARGS, device GgufArgmaxTile *output [[buffer(4)]],                              \
+                   constant GgufColumnParams &p [[buffer(5)]], GGUF_MATRIX_THREAD_ARGS) {                      \
+    threadgroup gguf_matrix::Shared shared;                                                                    \
+    gguf_matrix::project_argmax<F>(input, {w0, w1, meta}, output, p, group.x, sg, lane, shared);               \
+  }
+GGUF_MATRIX_ARGMAX(gguf_matrix_argmax_m16, 1)
+GGUF_MATRIX_ARGMAX(gguf_matrix_argmax_m32, 2)
+#undef GGUF_MATRIX_ARGMAX
 // Empties a row's ranks and takes its input's norm.
 kernel void gguf_rank_rows(device const bfloat *input [[buffer(0)]], device GgufRankedRow *ranked [[buffer(1)]],
                            constant uint &inputs [[buffer(2)]], uint row [[threadgroup_position_in_grid]],

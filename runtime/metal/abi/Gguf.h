@@ -35,6 +35,7 @@ inline constexpr uint32_t gguf_fragment_simdgroups(uint32_t rows) {
 #define GGUF_DECODE_UP_WITH_GATE 2u
 #define GGUF_DECODE_FLOAT32 3u
 #define GGUF_DECODE_CLAMPED_SQUARE 4u
+#define GGUF_DECODE_ARGMAX 5u
 // Whether the int8 prefill tile of looked-up codes loads the next 32 inputs' activations beside its products.
 #define GGUF_CONSTANT_PREFILL_INT8_AHEAD 5
 // The simdgroups that share a tile, each a part of its inputs, or two its gate and its up, and whether a last tile of
@@ -115,6 +116,13 @@ struct GgufMatrixFusedParams {
   uint32_t walk;
 };
 static_assert(sizeof(GgufMatrixFusedParams) == 56, "GGUF matrix fused parameters are 56 bytes on both sides");
+// Per-tile greedy argmax partial emitted by fused LM-head argmax kernels.
+struct GgufArgmaxTile {
+  float value;
+  uint32_t index;
+};
+static_assert(sizeof(GgufArgmaxTile) == 8, "GGUF argmax tile is 8 bytes on both sides");
+
 // A split head's ranked read (ops::Linear::addRankedHead). Logits compare by their logit_key.
 #define GGUF_RANKED_TOKENS 64u
 struct GgufRankedRow {

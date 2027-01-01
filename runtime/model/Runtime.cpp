@@ -731,6 +731,11 @@ struct Runtime::Impl {
     CommandGraph graph;
     sampling.addInitial(graph, {&sampled, 1}, samplingBuffers(1), laneRowsOf(1), geometry.target.stopTokens,
                         {penaltyTable, stateLane});
+    const ops::SamplingPolicy greedy{};
+    ops::SamplingBuffers fusedBuffers = samplingBuffers(1);
+    fusedBuffers.argmaxTiles = 1;
+    sampling.addInitial(graph, {&greedy, 1}, std::move(fusedBuffers), laneRowsOf(1), geometry.target.stopTokens,
+                        {penaltyTable, stateLane});
     backend.preparePipelines(graph.dispatches());
   }
 
@@ -1298,6 +1303,20 @@ struct Runtime::Impl {
     return policy;
   }
 
+  bool lastTargetHeadFusedGreedy = false;
+
+  // Nonzero tile count when all lanes are plain greedy and the LM head can emit per-tile GgufArgmaxTile partials
+  // instead of full-vocabulary fp32 logits.
+  [[nodiscard]] uint32_t fusedGreedyArgmaxTiles(std::span<const ops::SamplingPolicy> policies, uint32_t rows,
+                                                const ops::Linear &linear, bool ranked) const noexcept {
+#ifdef SPLASH_RUNTIME_INSTRUMENTATION
+    if (capturingTargetLogits) return 0;
+#endif
+    if (ranked || geometry.target.finishesLogits() || !ops::Sampling::takesFusedGreedy(policies)) return 0;
+    const uint32_t tileCols = linear.greedyArgmaxTileColumns(targetModel->vocabularyProjection(), rows);
+    return tileCols ? geometry.target.vocabularySize / tileCols : 0;
+  }
+
   // Empty where the head reads `rows` whole or one of the lanes' selections reads every logit.
   ops::HeadRanks headRanks(std::span<Request *const> entries, uint32_t rows) const {
     std::array<ops::SamplingPolicy, kLaneCount> policies{};
@@ -1398,6 +1417,8 @@ struct Runtime::Impl {
     });
     if (found == tokens.end())
       return {};
+    if (lastTargetHeadFusedGreedy)
+      return "target logits had no selectable token (fused greedy argmax)";
     for (auto earlier = found - tokens.begin(); earlier > 0; --earlier)
       path &= path - 1;
     const uint32_t vocabulary = geometry.target.vocabularySize;
@@ -1446,25 +1467,34 @@ struct Runtime::Impl {
   void encodeInitialSelections(CommandGraph &graph,
                                std::span<const InitialSelection> lanes,
                                uint32_t width) {
+    const bool anySelect = std::ranges::any_of(lanes, &InitialSelection::select);
+    const bool allSelect = !lanes.empty() && std::ranges::all_of(lanes, &InitialSelection::select);
+    std::array<ops::SamplingPolicy, kLaneCount> policies{};
+    std::array<uint32_t, kLaneCount> stateLanes{};
+    if (anySelect) {
+      for (const InitialSelection &lane : lanes) {
+        if (!lane.select)
+          continue;
+        policies[lane.lane] = samplingPolicy(*lane.entry);
+        stateLanes[lane.lane] = lane.entry->stateLane;
+      }
+    }
+    const uint32_t argmaxTiles =
+        allSelect ? fusedGreedyArgmaxTiles(std::span(policies).first(width), width, operators.linear(), false) : 0;
+    lastTargetHeadFusedGreedy = argmaxTiles != 0;
     targetModel->addHeadBatch(graph, decodeArena->lanesRows(TargetTensor::Hidden0, decodeArena->lanes()),
                              decodeArena->all(DecodeTensor::FinalHidden),
                              decodeArena->all(DecodeTensor::Logits), width,
-                             decodeArena->linearScratch());
-    if (std::ranges::none_of(lanes, &InitialSelection::select))
+                             decodeArena->linearScratch(), argmaxTiles != 0);
+    if (!anySelect)
       return;
-    std::array<ops::SamplingPolicy, kLaneCount> policies{};
-    std::array<uint32_t, kLaneCount> stateLanes{};
-    for (const InitialSelection &lane : lanes) {
-      if (!lane.select)
-        continue;
-      policies[lane.lane] = samplingPolicy(*lane.entry);
-      stateLanes[lane.lane] = lane.entry->stateLane;
-    }
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
     encodeTargetLogitsCapture(graph, width, false);
 #endif
+    ops::SamplingBuffers buffers = samplingBuffers(width);
+    buffers.argmaxTiles = argmaxTiles;
     sampling.addInitial(graph, std::span(policies).first(width),
-                        samplingBuffers(width), laneRowsOf(width),
+                        std::move(buffers), laneRowsOf(width),
                         geometry.target.stopTokens,
                         {penaltyTable, std::span(stateLanes).first(width)});
   }
@@ -2636,6 +2666,11 @@ struct Runtime::Impl {
     decode.finalHidden = decodeArena->all(DecodeTensor::FinalHidden);
     decode.logits = decodeArena->all(DecodeTensor::Logits);
     decode.ranks = headRanks(entries, step.rows);
+    std::array<ops::SamplingPolicy, kLaneCount> policies{};
+    for (uint32_t lane = 0; lane < lanes; ++lane) policies[lane] = samplingPolicy(laneEntry(entries, lane));
+    decode.fusedGreedy = fusedGreedyArgmaxTiles(std::span(policies).first(lanes), step.rows, operators.decodeLinear(),
+                                                decode.ranks.most != 0) != 0;
+    lastTargetHeadFusedGreedy = decode.fusedGreedy;
     const QwenTargetPrefillChunk chunk{buffers, sequences, step.rows, &decode};
     static_cast<void>(
         targetModel->addPrefill(graph, std::span(&chunk, 1), kvPages, reads, {0, geometry.target.layers}, nullptr));
@@ -2658,7 +2693,10 @@ struct Runtime::Impl {
     encodeTargetLogitsCapture(graph, lanes, true);
 #endif
     ops::SamplingBuffers buffers = samplingBuffers(lanes);
-    buffers.ranks = headRanks(entries, step.rows).rows;
+    const ops::HeadRanks ranks = headRanks(entries, step.rows);
+    buffers.ranks = ranks.rows;
+    buffers.argmaxTiles = fusedGreedyArgmaxTiles(std::span(policies).first(lanes), step.rows, operators.decodeLinear(),
+                                                 ranks.most != 0);
     sampling.addVerify(graph, std::span(policies).first(lanes), std::move(buffers), step,
                        geometry.target.stopTokens, {penaltyTable, std::span(stateLanes).first(lanes)});
   }

@@ -382,7 +382,8 @@ metal::MetalBuffer Inkling2LoopTarget::addPrefillEnd(PrefillStep &step) const {
       {.hidden = geometry_.hiddenSize, .stack = schedule_.headStates(), .queries = 1}, step.rows);
   addDraftCapture(step, schedule_.applications(), output);
   if (const QwenTargetDecodeBuffers *d = step.decode)
-    addHead(step.graph, linear(step), d->finalHidden, d->logits, step.rows, step.buffers.linearScratch, {}, d->ranks);
+    addHead(step.graph, linear(step), d->finalHidden, d->logits, step.rows, step.buffers.linearScratch, {}, d->ranks,
+            d->fusedGreedy);
   return output;
 }
 

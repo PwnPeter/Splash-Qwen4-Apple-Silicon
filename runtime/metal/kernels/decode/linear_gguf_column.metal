@@ -132,6 +132,41 @@ inline void project_hyper_mix(device const bfloat *input, Planes planes, device 
   }
 }
 
+// Fused greedy argmax over each 32-column tile (unsplit): emits one GgufArgmaxTile per (row, tile) instead of
+// writing full fp32 logits, matching gguf_column_a_f32 + decode_sample_argmax_sharded bit for bit.
+inline void project_argmax(device const bfloat *input, Planes planes, device GgufArgmaxTile *output,
+                           const GgufColumnParams p, uint tile, uint sg, uint lane,
+                           threadgroup Shared<false> &shared) {
+  constexpr ushort Rows = GGUF_COLUMN_ROWS;
+  const uint tid = sg * 32 + lane, K = p.input_size, groups = K / 32;
+  const uint first = sg * groups / GGUF_COLUMN_SPLITS, last = (sg + 1) * groups / GGUF_COLUMN_SPLITS;
+  const uint column = tile * GGUF_COLUMN_COLUMNS + lane;
+  float sums[Rows];
+  fused_formats()(p.format, [&](auto f) {
+    typedef decltype(f) F;
+    quant_pair_table<F>(shared.table, tid, GGUF_COLUMN_THREADS);
+    column_dot<F, Rows>(input, p.rows, K, planes.w0, planes.w1, planes.meta, column, first, last, shared.table, sums);
+  });
+#pragma unroll
+  for (ushort r = 0; r < Rows; ++r) shared.parts[sg][0][r][lane] = sums[r];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg) return;
+  const uint destination = p.out_offset + column;
+  const uint tiles = p.out_stride / GGUF_COLUMN_COLUMNS;
+  const uint tile_index = destination / GGUF_COLUMN_COLUMNS;
+#pragma unroll
+  for (ushort r = 0; r < Rows; ++r) {
+    if (r >= p.rows) break;
+    float total = 0.0f;
+    for (uint s = 0; s < GGUF_COLUMN_SPLITS; ++s) total += shared.parts[s][0][r][lane];
+    const bool ok = !gguf_unselectable_logit(total);
+    const float cand = ok ? total : -INFINITY;
+    const float best = simd_max(cand);
+    const uint idx = simd_min(ok && cand == best ? destination : 0xffffffffu);
+    if (lane == 0) output[ulong(r) * tiles + tile_index] = {best, idx};
+  }
+}
+
 } // namespace gguf_column
 
 // Grid (the tensor's columns / GGUF_COLUMN_COLUMNS, K partitions), GGUF_COLUMN_THREADS threads.
@@ -152,6 +187,11 @@ inline void project_hyper_mix(device const bfloat *input, Planes planes, device 
   }
 GGUF_COLUMN_PLAIN(gguf_column_a, EpNone, bfloat)
 GGUF_COLUMN_PLAIN(gguf_column_a_f32, EpNone, float)
+kernel void gguf_column_argmax(GGUF_COLUMN_ARGS, device GgufArgmaxTile *output [[buffer(4)]],
+                               constant GgufColumnParams &p [[buffer(5)]], GGUF_COLUMN_THREAD_ARGS) {
+  threadgroup gguf_column::Shared<false> shared;
+  gguf_column::project_argmax(input, {w0, w1, meta}, output, p, group.x, sg, lane, shared);
+}
 GGUF_COLUMN_PLAIN(gguf_column_l, EpHyperLow, bfloat)
 GGUF_COLUMN_PLAIN(gguf_column_c, EpClampedSquare, bfloat)
 kernel void gguf_column_gate_up(GGUF_COLUMN_ARGS, device bfloat *output [[buffer(4)]],
