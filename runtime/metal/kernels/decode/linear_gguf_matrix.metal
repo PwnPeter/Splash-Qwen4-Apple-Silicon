@@ -32,6 +32,11 @@ template <ushort Fragments, bool Walked> inline uint2 walk(uint x, uint width, u
   return row_group_walk(x, width, (rows + kGroupRows - 1) / kGroupRows, block);
 }
 
+template <class F>
+constant constexpr bool kShortMatrixTile =
+    F::Id == GGUF_FMT_Q4K || F::Id == GGUF_FMT_Q5K || F::Id == GGUF_FMT_Q6K || F::Id == GGUF_FMT_Q80 ||
+    is_same<F, FmtAF4G64>::value || is_same<F, FmtAF4G128>::value;
+
 // The live rows' sums over groups [begin, end) of K; own[f][o]: element tid + o * GGUF_COLUMN_THREADS of fragment f.
 template <class F, ushort Fragments, bool Walked>
 inline void tile_sums(device const bfloat *rows, uint K, Planes planes, uint column0, uint begin, uint end, uint live,
@@ -60,8 +65,7 @@ inline void tile_sums(device const bfloat *rows, uint K, Planes planes, uint col
                                                GGUF_COLUMN_SPLITS, shared.table, ushort(lane), fold);
   };
   // Selected once, outside the K loop.
-  constexpr bool shortTile = Fragments == 1 && (F::Id == GGUF_FMT_Q4K || is_same<F, FmtAF4G64>::value ||
-                                                is_same<F, FmtAF4G128>::value);
+  constexpr bool shortTile = Fragments == 1 && kShortMatrixTile<F>;
   if (shortTile && live <= 8)
     sums(integral_constant<ushort, 8>());
   else if (Walked && live <= GGUF_FRAGMENT_ROWS)
@@ -254,14 +258,19 @@ inline void project_hyper_mix(device const bfloat *input, Planes planes, device 
           mix_sum[fi][o] = hyper_mix_accum(mix_sum[fi][o], float(normalized[norm_at]), float(bfloat(total)));
         }
       };
-      const auto sums = [&](auto fragments) __attribute__((always_inline)) {
-        constexpr ushort rows = decltype(fragments)::value * GGUF_FRAGMENT_ROWS;
-        matrix_sums<F, rows>(input + ulong(row0) * K, K, planes.w0, planes.w1, planes.meta, stream_col0, sg,
-                             groups, GGUF_COLUMN_SPLITS, shared.table, ushort(lane), fold);
+      const auto sums = [&](auto tile_rows) __attribute__((always_inline)) {
+        matrix_sums<F, decltype(tile_rows)::value>(input + ulong(row0) * K, K, planes.w0, planes.w1, planes.meta,
+                                                   stream_col0, sg, groups, GGUF_COLUMN_SPLITS, shared.table,
+                                                   ushort(lane), fold);
       };
-      // A last group of at most one fragment's live rows runs that fragment alone.
-      if (Walked && live <= GGUF_FRAGMENT_ROWS) sums(integral_constant<ushort, 1>());
-      else sums(integral_constant<ushort, Fragments>());
+      // Selected once, outside the K loop; a last walked group of at most one fragment runs that fragment alone.
+      constexpr bool shortTile = Fragments == 1 && kShortMatrixTile<F>;
+      if (shortTile && live <= 8)
+        sums(integral_constant<ushort, 8>());
+      else if (Walked && live <= GGUF_FRAGMENT_ROWS)
+        sums(integral_constant<ushort, GGUF_FRAGMENT_ROWS>());
+      else
+        sums(integral_constant<ushort, Fragments * GGUF_FRAGMENT_ROWS>());
     }
   });
 #pragma unroll
