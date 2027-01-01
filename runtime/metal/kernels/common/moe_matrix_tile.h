@@ -17,7 +17,7 @@ static_assert(GGUF_COLUMN_COLUMNS == GGUF_STAGED_COLUMNS &&
 constant constexpr uint kMoeStagedPairs = 8, kMoeScaleStage = kMoeStagedPairs * GGUF_COLUMN_COLUMNS;
 template <class F>
 constant constexpr bool kMoeStagesScales = F::Id == GGUF_FMT_Q4K || F::Id == GGUF_FMT_Q5K || F::Id == GGUF_FMT_Q3K ||
-                                           F::Id == GGUF_FMT_Q2K || F::Id == GGUF_FMT_NVFP4;
+                                           F::Id == GGUF_FMT_Q2K || F::Id == GGUF_FMT_IQ4XS || F::Id == GGUF_FMT_NVFP4;
 
 // rows[fi][r] points at row y + 8 r of fragment fi, from the lane's first input on; Four reads four or eight inputs.
 template <class F, ushort Fragments, class Four>
