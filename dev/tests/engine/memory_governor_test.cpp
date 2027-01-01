@@ -544,7 +544,16 @@ TEST(SoftPressureDisablesCompressionCreditAndResetsLendQuietWindow) {
   MemoryGovernor governor(backend, 8 * kGiB, 2 * kGiB, 2 * kGiB, [] { return hostMemory(12 * kGiB); }, 0);
   LentPool pool;
   governor.ledger().addPool(pool);
-  // A soft pressure warning with no host deficit still stamps the quiet window.
+  // A soft pressure warning with no host deficit still stamps the quiet window and surfaces via pressure().
+  governor.setPressure(MemoryPressure::Normal);
+  require(governor.pressure() == MemoryPressure::Normal && governor.canKeepIdleReply(128 * kMiB),
+          "normal pressure with ample headroom refused idle reply");
+  governor.setPressure(MemoryPressure::Warning);
+  require(governor.pressure() == MemoryPressure::Warning && governor.canKeepIdleReply(128 * kMiB),
+          "warning pressure with ample headroom dropped imminent idle reply");
+  governor.setPressure(MemoryPressure::Critical);
+  require(governor.pressure() == MemoryPressure::Critical && !governor.canKeepIdleReply(128 * kMiB),
+          "critical pressure kept idle reply pinned");
   governor.setPressure(MemoryPressure::Warning);
   static_cast<void>(governor.controlPass(1000.0));
   require(pool.units == 1, "lent pool grew during warning pressure");

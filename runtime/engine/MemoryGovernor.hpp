@@ -148,6 +148,7 @@ public:
   // std::logic_error outside a Scope. A refusal by host and limit both is HostPressure; need() reads it.
   [[nodiscard]] metal::AllocationAdmission allocationAdmission() noexcept;
   void setPressure(MemoryPressure pressure) noexcept;
+  [[nodiscard]] MemoryPressure pressure() const noexcept { return systemPressure_; }
   // Set at each pass while the weights are released and no request runs: the cache then goes back to the host.
   void setReleased(bool released) noexcept { released_ = released; }
   // Counts in the charge what `bytes` returns: planned memory that waits for its use with nothing in it.

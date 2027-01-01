@@ -2549,4 +2549,39 @@ TEST(CopiesAheadForRegrowthStayWithinAUnit) {
   }
 }
 
+// While idle, collectLandings trims empty KV extents (keeping one runway extent) immediately under host pressure and
+// after kIdleTrimMilliseconds under normal pressure, without churning extents right after a request ends normally.
+TEST(IdleCollectLandingsTrimsEmptyKvExtentsUnderPressureAndIdleWindow) {
+  for (const bool underPressure : {false, true}) {
+    test::GovernedHost host;
+    test::BareEngine bare({64, 4096, 4}, kDefaultLanes, host.connect({.maxContext = 102400}));
+    auto &[storage, pool, cache, executor, events, engine] = bare;
+    // Start a 512-token prompt (16 pages = 4 extents) and cancel while prefill is in flight so all 4 extents empty.
+    engine.submit(request(1, std::vector<uint32_t>(512, 7), {.output = 2}));
+    double now = 1.0;
+    static_cast<void>(engine.tick(now++));
+    require(engine.commandInFlight() && storage.allocatedPages() >= 16,
+            "prefill did not allocate multiple KV extents");
+    engine.cancel(1, now++);
+    test::tickUntilIdle(engine, now);
+    const uint32_t beforeTrim = storage.allocatedPages();
+    require(beforeTrim >= 16, "empty extents vanished before idle trim ran");
+    // Right after becoming idle under Normal pressure, empty extents stay put until kIdleTrimMilliseconds elapses.
+    host.governor.setPressure(MemoryPressure::Normal);
+    engine.collectLandings(now);
+    require(storage.allocatedPages() == beforeTrim,
+            "normal idle collectLandings trimmed empty KV extents before kIdleTrimMilliseconds");
+    if (underPressure) {
+      host.governor.setPressure(MemoryPressure::Warning);
+      engine.collectLandings(now + 1.0);
+      require(storage.allocatedPages() == 4,
+              "warning pressure did not immediately trim idle empty KV extents down to one runway extent");
+    } else {
+      engine.collectLandings(now + kIdleTrimMilliseconds);
+      require(storage.allocatedPages() == 4,
+              "idle collectLandings past kIdleTrimMilliseconds did not trim empty KV extents to one runway extent");
+    }
+  }
+}
+
 } // namespace

@@ -531,11 +531,13 @@ bool MemoryGovernor::controlPass(double nowMilliseconds) {
     pass = hostPass(std::numeric_limits<uint64_t>::max(), true);
     releasedTransfers_ = ledger_.returning().transfers;
   }
-  // After the host's claim, so that growth never competes with what the host takes.
-  if (!critical)
+  const bool hostReleased =
+      pass && (pass->nowBytes || pass->laterBytes || pass->outcome == FreeOutcome::Pending);
+  // After the host's claim, so that growth never competes with what the host takes or immediately undoes a release.
+  if (!critical && !hostReleased)
     ledger_.grow(roomBytes(), growthHost(true));
   // One that waits for landings is also judged again only once the host has settled, not at every loop iteration.
-  if (pass && (pass->nowBytes || pass->laterBytes || pass->outcome == FreeOutcome::Pending))
+  if (hostReleased)
     nextHostPassMilliseconds_ = nowMilliseconds + kHostSettleMilliseconds;
   return (pass && pass->outcome == FreeOutcome::Pending) || (released_ && releasedTransfers_);
 }

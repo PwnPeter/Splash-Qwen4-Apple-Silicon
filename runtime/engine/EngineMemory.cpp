@@ -1174,8 +1174,11 @@ void Engine::collectLandings(double now) {
       static_cast<void>(cache_.writeThrough());
   }
   spillLanded(true);
-  if (idle() && now - idleSinceMilliseconds_ >= kIdleTrimMilliseconds)
+  if (idle() && (governor().pressure() != MemoryPressure::Normal ||
+                 now - idleSinceMilliseconds_ >= kIdleTrimMilliseconds)) {
     static_cast<void>(model_.releaseIdleBuffers(true));
+    static_cast<void>(cache_.releaseEmptyExtents(true));
+  }
   governor().ledger().setLanes(laneDemandBytes(), highestLanePriority());
   governor().setReleased(weights_ && idle() && !weights_->held() && !weights_->restoring());
   // A host pass may spare the last paid reply until a request arrives.

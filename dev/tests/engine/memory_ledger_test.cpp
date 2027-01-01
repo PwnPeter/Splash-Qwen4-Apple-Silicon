@@ -2739,6 +2739,33 @@ TEST(WarningRegrowsAUnitTheCacheFundsBeyondTheLack) {
           "a unit the cache funds whole did not regrow under a warning when the room lacked less than the unit");
 }
 
+// After a host-pressure release frees cache, background refills pause for kRegrowQuietSeconds instead of
+// immediately regrowing on the next tick and undoing the release; once quiet time elapses they resume.
+TEST(HostPressureReleasePausesPostReleaseRefills) {
+  // Engine holds 3 GiB weights + 2 GiB experts + 1 GiB cache = 6 GiB.
+  // Start roomy past kRegrowQuietSeconds, drop to 512 MiB headroom (512 MiB deficit) at 40 s, then recover at 41 s.
+  Fixture fixture(host(16 * kGiB, MemoryPressure::Normal,
+                       {at(40'000.0, 6 * kGiB + 512 * kMiB), at(41'000.0, 16 * kGiB)}),
+                  12 * kGiB);
+  FakeElasticPool experts("experts", fixture.memory, kGiB, 2, 4, 5, 2);
+  fixture.memory.hold("weights", 3 * kGiB);
+  fixture.memory.hold("cache", kGiB);
+  TestSource cache("cache", &fixture.memory);
+  cache.units = {unit(1, 512 * kMiB), unit(2, 512 * kMiB)};
+  fixture.ledger().addPool(experts);
+  fixture.ledger().addSource(cache);
+  // At 40 s hostPass releases one 512 MiB cache unit for the host deficit and pauses refills.
+  static_cast<void>(fixture.pass(40.0));
+  require(cache.taken == std::vector<uint64_t>{1} && experts.units() == 2,
+          "host deficit did not release cache or regrew on the same pass");
+  // Headroom recovers at 41 s, but refills stay paused until 40 s + kRegrowQuietSeconds.
+  static_cast<void>(fixture.pass(41.0));
+  static_cast<void>(fixture.pass(40.0 + kRegrowQuietSeconds - 0.5));
+  require(experts.units() == 2, "pool refilled before kRegrowQuietSeconds after a host-pressure release");
+  static_cast<void>(fixture.pass(40.0 + kRegrowQuietSeconds + 0.5));
+  require(experts.units() == 3, "pool did not resume refilling once kRegrowQuietSeconds elapsed after host release");
+}
+
 // A bytes need beside buffers no state can give is met by the bytes of the states it evicts, which leave the
 // model's pool; its retry's decision, short once they went, says it lacks such a buffer, not a count of them.
 TEST(ABytesNeedBesideBuffersNoStateGivesFreesTheirBytes) {
