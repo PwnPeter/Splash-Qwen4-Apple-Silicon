@@ -629,7 +629,7 @@ struct Runtime::Impl {
           "model runtime resources do not match the loaded model");
     }
     prefillArena = std::make_unique<PrefillArena>(backend, geometry, operators);
-    decodeArena = std::make_unique<DecodeArena>(backend, geometry, operators);
+    decodeArena = std::make_unique<DecodeArena>(backend, geometry, operators, prefillArena.get());
     std::vector<MetalBuffer> scratchBuffers = targetModel->scratchBuffers();
     std::ranges::copy(decodeArena->buffers(), std::back_inserter(scratchBuffers));
     scratchBuffers.push_back(prefillArena->buffer());
@@ -638,7 +638,7 @@ struct Runtime::Impl {
       decodeArena->writeConstants();
       targetModel->writeScratchConstants();
     });
-    constexpr uint64_t tableBytes = uint64_t{kMaximumPageTableEntries} * sizeof(SplashKvPage);
+    const uint64_t tableBytes = uint64_t{decodePageTableEntries(geometry.target)} * sizeof(SplashKvPage);
     for (uint32_t lane = 0; lane < geometry.target.lanes; ++lane) {
       const MetalBuffer tables = decodeArena->get(lane, DecodeTensor::PageTable);
       std::vector<MetalBuffer> &views = laneTableViews.emplace_back();
@@ -1105,7 +1105,7 @@ struct Runtime::Impl {
     if (entry.stateLane >= pageTableBindings.size())
       throw std::out_of_range("request state lane is outside page tables");
     if (item.pageTable.empty() ||
-        item.pageTable.size() > kMaximumPageTableEntries) {
+        item.pageTable.size() > decodePageTableEntries(geometry.target)) {
       throw std::invalid_argument("request page table has invalid length");
     }
     if (!item.pageTableRevision)
@@ -4776,8 +4776,9 @@ std::span<const uint32_t> RuntimeInstrumentation::lookupChain(const Runtime &run
 RuntimeInstrumentation::LaneTables RuntimeInstrumentation::laneTables(const Runtime &runtime, uint64_t requestId) {
   const Runtime::Impl &impl = *runtime.impl_;
   const Runtime::Impl::LaneTables tables = impl.laneTables(impl.requests.at(requestId).stateLane);
-  const auto entries = [](const MetalBuffer &table) {
-    return table ? std::span<const SplashKvPage>(contents<SplashKvPage>(table, "lane table"), kMaximumPageTableEntries)
+  const uint32_t tableEntries = decodePageTableEntries(impl.geometry.target);
+  const auto entries = [tableEntries](const MetalBuffer &table) {
+    return table ? std::span<const SplashKvPage>(contents<SplashKvPage>(table, "lane table"), tableEntries)
                  : std::span<const SplashKvPage>();
   };
   return {entries(tables.pages.front()), entries(tables.index)};

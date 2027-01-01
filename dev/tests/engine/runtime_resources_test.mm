@@ -2341,6 +2341,26 @@ void testDecodeArenaHoldsAStepsPackedRows(const char *metallibPath) {
           "invalid decode step rows", "rows past a decode step's were viewed");
   rejects([&] { static_cast<void>(arena.rows(model::DecodeTensor::ConstraintMasks, {0, 1})); },
           "holds no step rows", "a lane's own decode tensor was viewed as a step's rows");
+  // When constructed beside PrefillArena, Logits shares its idle transient tail strictly apart from ReplyDraft slots.
+  const model::PrefillArena prefill(backend, geometry, operators);
+  const model::DecodeArena sharedArena(backend, geometry, operators, &prefill);
+  const metal::MetalBuffer sharedStep = sharedArena.all(model::DecodeTensor::Logits);
+  const metal::MetalBuffer sharedRows = sharedArena.rows(model::DecodeTensor::Logits, lane);
+  const uint64_t logitRow = uint64_t{geometry.target.vocabularySize} * sizeof(float);
+  require(sharedStep.sizeBytes() == kStepRows * logitRow &&
+              at(sharedRows) == at(sharedStep) + lane.first * logitRow &&
+              sharedRows.sizeBytes() == lane.rows * logitRow,
+          "a decode arena beside PrefillArena did not view Logits rows cleanly");
+  if (const metal::MetalBuffer sharedView = prefill.sharedLogits()) {
+    const uint64_t cached = alignUp(model::CompositeStateLayout{geometry.target.stateLayout,
+                                                                geometry.draft.stateLayout()}.cachedBytes());
+    const metal::MetalBuffer slot0 = prefill.borrowTarget(backend, cached, 0);
+    const metal::MetalBuffer slot1 = prefill.borrowTarget(backend, cached, 1);
+    require(at(sharedStep) == at(sharedView) && sharedArena.bytes() < arena.bytes() &&
+                (!cached || (slot0 && slot1 && at(slot0) + slot0.sizeBytes() <= at(slot1) &&
+                             at(slot1) + slot1.sizeBytes() <= at(sharedView))),
+            "shared DecodeTensor::Logits overlapped ReplyDraft slots or failed to reduce DecodeArena bytes");
+  }
 }
 
 // The fixed account holds the rest, so that the sum is exact.

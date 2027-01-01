@@ -38,6 +38,13 @@ inline constexpr uint32_t kPrefillGroupChunks = 4;
 inline constexpr uint32_t kDraftCacheStride = ExecutionLimits::draftContextTokens;
 inline constexpr uint32_t kMaximumPageTableEntries = kv::pagesOf(kv::kMaximumPhysicalTokens);
 
+// Entries per decode lane page/index table: bounded by servedContextCap when set, capped at kMaximumPageTableEntries.
+[[nodiscard]] inline uint32_t decodePageTableEntries(const QwenTargetGeometry &target) noexcept {
+  if (!target.servedContextCap) return kMaximumPageTableEntries;
+  return std::min(kMaximumPageTableEntries,
+                  kv::pagesOf(target.scratchContextTokens() + SPLASH_SPECULATIVE_SCRATCH_TOKENS) + 1);
+}
+
 struct RuntimeGeometry final {
   QwenTargetGeometry target;
   DFlashDraftLayout draft;
@@ -487,6 +494,11 @@ struct PrefillArenaLayout final {
 [[nodiscard]] uint64_t plannedPrefillBytes(const RuntimeGeometry &geometry,
                                            const ops::ExecutionPlans &operators);
 
+// Bytes of DecodeTensor::Logits shared at the tail of PrefillArena's idle TargetArena transient workspace;
+// 0 when the transient workspace does not hold both Logits and two cached ReplyDraft slots.
+[[nodiscard]] uint64_t sharedDecodeLogitsBytes(const RuntimeGeometry &geometry,
+                                               const ops::ExecutionPlans &operators);
+
 // Owns the scratch of prefill commands. get(tensor, c) views chunk c's rows of a group tensor.
 class PrefillArena final {
 public:
@@ -495,7 +507,11 @@ public:
       : layout_(prefillArenaLayout(geometry, operators)),
         base_(backend.allocateBuffer(layout_.bytes, metal::BufferStorage::Shared, "qwen-shared-prefill")),
         target_(backend, base_, geometry.target, prefillTargetRows(geometry, operators)),
-        tensors_(backend, base_, layout_, geometry.prefillChunks, prefillGroupTensor) {
+        tensors_(backend, base_, layout_, geometry.prefillChunks, prefillGroupTensor),
+        sharedLogitsBytes_(sharedDecodeLogitsBytes(geometry, operators)),
+        sharedLogits_(sharedLogitsBytes_
+                          ? backend.view(base_, layout_.target.bytes - sharedLogitsBytes_, sharedLogitsBytes_)
+                          : metal::MetalBuffer{}) {
     if (geometry.prefillChunks > 1)
       groupCell_ = groupCellBuffers(backend, get(PrefillTensor::GroupCell), geometry.target.stateLayout);
     writeConstants(geometry);
@@ -526,13 +542,17 @@ public:
     return tensors_.get(tensor, chunk);
   }
   [[nodiscard]] metal::MetalBuffer get(PrefillTensor tensor) const { return tensors_.get(tensor); }
-  // Lends decode one of two slots of the transient workspace; a prompt drops the loan first. Empty if both do not fit.
+  // Lends decode one of two slots of the transient workspace before any shared decode logits; a prompt drops the
+  // loan first. Empty if both do not fit.
   [[nodiscard]] metal::MetalBuffer borrowTarget(metal::MetalBackend &backend, uint64_t bytes, uint32_t slot) const {
     const TargetArenaLayout &target = layout_.target;
-    if (!bytes || bytes > (target.bytes - target.carriedBytes) / 2 || slot > 1)
+    const uint64_t available = (target.bytes - target.carriedBytes) - sharedLogitsBytes_;
+    if (!bytes || bytes > available / 2 || slot > 1)
       return {};
     return backend.view(base_, target.carriedBytes + slot * bytes, bytes);
   }
+  // Tail of TargetArena's transient workspace shared with DecodeTensor::Logits during decode and initial selection.
+  [[nodiscard]] metal::MetalBuffer sharedLogits() const noexcept { return sharedLogits_; }
   // Null without groups. It has no recurrent states: those lie in the lane's next cell.
   [[nodiscard]] const GdnParityBuffers *groupCell() const noexcept {
     return groupCell_ ? &*groupCell_ : nullptr;
@@ -545,6 +565,8 @@ private:
   metal::MetalBuffer base_;
   TargetArena target_;
   ArenaTensors<PrefillTensor> tensors_;
+  uint64_t sharedLogitsBytes_ = 0;
+  metal::MetalBuffer sharedLogits_;
   std::optional<GdnParityBuffers> groupCell_;
 };
 
@@ -684,12 +706,15 @@ constexpr uint32_t decodeTensorCount =
 decodeTensorBytes(const RuntimeGeometry &geometry,
                   const ops::ExecutionPlans &operators);
 // The target step tensors come first: placed after the lanes' tensors, they slow the step's projections.
-// Within a tensor lanes are not aligned; only whole tensors are.
+// Within a tensor lanes are not aligned; only whole tensors are. `shareLogits` omits DecodeTensor::Logits when
+// PrefillArena lends its idle transient tail.
 [[nodiscard]] uint64_t decodeArenaBaseBytes(const RuntimeGeometry &geometry,
-                                            const ops::ExecutionPlans &operators);
+                                            const ops::ExecutionPlans &operators,
+                                            bool shareLogits = true);
 // The base with its gate and linear scratch buffers, each in whole host pages.
 [[nodiscard]] uint64_t decodeArenaBytes(const RuntimeGeometry &geometry,
-                                        const ops::ExecutionPlans &operators);
+                                        const ops::ExecutionPlans &operators,
+                                        bool shareLogits = true);
 // Includes the target's own decode scratch.
 [[nodiscard]] uint64_t plannedDecodeBytes(const RuntimeGeometry &geometry,
                                           const ops::ExecutionPlans &operators);
@@ -699,10 +724,11 @@ decodeTensorBytes(const RuntimeGeometry &geometry,
 class DecodeArena final {
 public:
   DecodeArena(metal::MetalBackend &backend, RuntimeGeometry geometry,
-               const ops::ExecutionPlans &operators)
+               const ops::ExecutionPlans &operators, const PrefillArena *prefill = nullptr)
       : backend_(backend), geometry_(std::move(geometry)),
-        base_(backend_.allocateBuffer(decodeArenaBaseBytes(geometry_, operators), metal::BufferStorage::Shared,
-                                      "qwen-shared-decode")),
+        sharedLogits_(prefill ? prefill->sharedLogits() : metal::MetalBuffer{}),
+        base_(backend_.allocateBuffer(decodeArenaBaseBytes(geometry_, operators, static_cast<bool>(sharedLogits_)),
+                                      metal::BufferStorage::Shared, "qwen-shared-decode")),
         target_(backend_, base_, geometry_.target, decodeTargetRows(geometry_, operators)),
         draftLanes_(draftArenaLanes(geometry_, operators)), buffers_{base_} {
     auto sizes = decodeTensorBytes(geometry_, operators);
@@ -711,19 +737,23 @@ public:
       const auto tensor = static_cast<DecodeTensor>(index);
       const uint64_t stride = sizes[index];
       const uint32_t shares = decodeTensorShares(tensor, lanes(tensor));
-      offsets_[index] = cursor;
+      const bool aliasedLogits = tensor == DecodeTensor::Logits && static_cast<bool>(sharedLogits_);
+      const metal::MetalBuffer &backing = aliasedLogits ? sharedLogits_ : base_;
+      const uint64_t tensorOffset = aliasedLogits ? 0 : cursor;
+      offsets_[index] = tensorOffset;
       sizes_[index] = stride;
       const auto view = [&](uint64_t offset, uint64_t bytes) {
-        return stride ? backend_.view(base_, offset, bytes) : metal::MetalBuffer{};
+        return stride ? backend_.view(backing, offset, bytes) : metal::MetalBuffer{};
       };
       if (!decodeRowTensor(tensor))
         for (uint32_t lane = 0; lane < shares; ++lane)
-          laneViews_[index].push_back(view(cursor + uint64_t{lane} * stride, stride));
+          laneViews_[index].push_back(view(tensorOffset + uint64_t{lane} * stride, stride));
       for (uint32_t width = 1; width <= lanes(tensor); ++width)
-        slices_[index].push_back(view(cursor, uint64_t{decodeTensorShares(tensor, width)} * stride));
-      cursor += alignUp(checkedMultiply(stride, shares, "decode tensor"));
+        slices_[index].push_back(view(tensorOffset, uint64_t{decodeTensorShares(tensor, width)} * stride));
+      if (!aliasedLogits)
+        cursor += alignUp(checkedMultiply(stride, shares, "decode tensor"));
     }
-    if (cursor != decodeArenaBaseBytes(geometry_, operators))
+    if (cursor != decodeArenaBaseBytes(geometry_, operators, static_cast<bool>(sharedLogits_)))
       throw std::logic_error("decode arena mismatch");
     const auto allocate = [&](uint64_t bytes, metal::BufferStorage storage, const char *label) {
       return bytes ? buffers_.emplace_back(backend_.allocateBuffer(alignUp(bytes), storage, label))
@@ -742,7 +772,7 @@ public:
     linearScratch_.rotated = allocate(linearSize.rotated, metal::BufferStorage::Private, "linear-rotated");
     linearScratch_.loraDown = allocate(linearSize.loraDown, metal::BufferStorage::Private, "linear-lora-down");
     linearScratch_.loraRows = allocate(linearSize.loraRows, metal::BufferStorage::Private, "linear-lora-rows");
-    bytes_ = decodeArenaBytes(geometry_, operators);
+    bytes_ = decodeArenaBytes(geometry_, operators, static_cast<bool>(sharedLogits_));
     writeConstants();
   }
 
@@ -787,8 +817,9 @@ public:
     if (!decodeRowTensor(tensor))
       throw std::invalid_argument("a lane's own decode tensor holds no step rows");
     const uint32_t index = static_cast<uint32_t>(tensor);
+    const metal::MetalBuffer &backing = tensor == DecodeTensor::Logits && sharedLogits_ ? sharedLogits_ : base_;
     // A lane's share holds kDecodeRows rows.
-    return stepRows(base_, offsets_[index], sizes_[index] / kDecodeRows, rows);
+    return stepRows(backing, offsets_[index], sizes_[index] / kDecodeRows, rows);
   }
   [[nodiscard]] metal::MetalBuffer rows(TargetTensor tensor, ops::LaneRows rows) const {
     const metal::MetalBuffer whole = target_.get(tensor);
@@ -832,6 +863,7 @@ private:
 
   metal::MetalBackend &backend_;
   RuntimeGeometry geometry_;
+  metal::MetalBuffer sharedLogits_;
   metal::MetalBuffer base_;
   TargetArena target_;
   uint32_t draftLanes_ = 0;

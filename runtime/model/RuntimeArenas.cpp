@@ -283,10 +283,11 @@ decodeTensorBytes(const RuntimeGeometry &geometry,
   put(DecodeTensor::ChainTokens, bytesFor<uint32_t>(SPLASH_TREE_CHAIN_TOKENS));
   put(DecodeTensor::ChainRates, bytesFor<float>(uint64_t{SPLASH_TREE_CHAIN_TOKENS} * SPLASH_TREE_AGREEMENTS));
   put(DecodeTensor::CutoffTokens, bytesFor<uint32_t>(v));
+  const uint32_t pageEntries = decodePageTableEntries(geometry.target);
   put(DecodeTensor::PageTable,
-      bytesFor<SplashKvPage>(uint64_t{kMaximumPageTableEntries} * geometry.target.kvLayout.blockPages()));
+      bytesFor<SplashKvPage>(uint64_t{pageEntries} * geometry.target.kvLayout.blockPages()));
   if (geometry.target.kvLayout.indexDimension)
-    put(DecodeTensor::IndexTable, bytesFor<SplashKvPage>(kMaximumPageTableEntries));
+    put(DecodeTensor::IndexTable, bytesFor<SplashKvPage>(pageEntries));
   // One location for every entry of every attention list of a verify lane.
   if (const auto &shape = geometry.spilledKv)
     put(DecodeTensor::Locations, bytesFor<uint32_t>(
@@ -339,13 +340,37 @@ uint32_t draftArenaLanes(const RuntimeGeometry &geometry, const ops::ExecutionPl
   return held;
 }
 
+uint64_t sharedDecodeLogitsBytes(const RuntimeGeometry &geometry,
+                                 const ops::ExecutionPlans &operators) {
+  const TargetArenaLayout target = targetArenaLayout(geometry.target, prefillTargetRows(geometry, operators));
+  const uint64_t transient = target.bytes - target.carriedBytes;
+  const uint64_t stride = bytesFor<float>(uint64_t{kDecodeRows} * geometry.target.vocabularySize);
+  const uint32_t shares = decodeTensorShares(DecodeTensor::Logits, geometry.target.lanes);
+  const uint64_t logitsBytes = alignUp(checkedMultiply(stride, shares, "decode tensor"));
+  if (!logitsBytes || logitsBytes > transient) return 0;
+  // Preserve room for two alternating ReplyDraft slots whenever the target captures cached states in decode.
+  // Size the reserve with default int8 cached codes so file-planned and loaded arenas always agree regardless of
+  // --exact-cached-states; PrefillArena::borrowTarget still checks the live size dynamically.
+  GdnStateLayout cached = geometry.target.stateLayout;
+  cached.cachedCodes = true;
+  if (cached.cachedCellBytes()) {
+    const CompositeStateLayout state{cached, geometry.draft.stateLayout()};
+    const uint64_t replySlots = checkedMultiply(alignUp(state.cachedBytes()), 2, "reply draft slots");
+    if (checkedAdd(replySlots, logitsBytes, "shared decode logits") > transient) return 0;
+  }
+  return logitsBytes;
+}
+
 uint64_t decodeArenaBaseBytes(const RuntimeGeometry &geometry,
-                             const ops::ExecutionPlans &operators) {
+                             const ops::ExecutionPlans &operators,
+                             bool shareLogits) {
   uint64_t bytes = TargetArena::bytes(geometry.target, decodeTargetRows(geometry, operators));
   const auto sizes = decodeTensorBytes(geometry, operators);
   const uint32_t draftLanes = draftArenaLanes(geometry, operators);
+  const bool aliasLogits = shareLogits && sharedDecodeLogitsBytes(geometry, operators) != 0;
   for (uint32_t index = 0; index < sizes.size(); ++index) {
     const auto tensor = static_cast<DecodeTensor>(index);
+    if (aliasLogits && tensor == DecodeTensor::Logits) continue;
     const uint32_t shares =
         decodeTensorShares(tensor, decodeTensorArenaLanes(tensor, geometry.target.lanes, draftLanes));
     bytes = checkedAdd(bytes, alignUp(checkedMultiply(sizes[index], shares, "decode tensor")), "decode arena");
@@ -372,10 +397,11 @@ ops::LinearScratchSize DecodeArena::linearScratchSize(
 }
 
 uint64_t decodeArenaBytes(const RuntimeGeometry &geometry,
-                         const ops::ExecutionPlans &operators) {
+                         const ops::ExecutionPlans &operators,
+                         bool shareLogits) {
   // Metal allocates whole host pages and the ledger charges them, so round up each buffer, not the sum.
   const ops::LinearScratchSize linear = DecodeArena::linearScratchSize(geometry, operators);
-  uint64_t bytes = decodeArenaBaseBytes(geometry, operators);
+  uint64_t bytes = decodeArenaBaseBytes(geometry, operators, shareLogits);
   for (const uint64_t scratch : {DecodeArena::gateScratchBytes(geometry, operators), linear.input, linear.sums,
                                  linear.partials, linear.counters, linear.rotated, linear.loraDown,
                                  linear.loraRows})
@@ -384,7 +410,8 @@ uint64_t decodeArenaBytes(const RuntimeGeometry &geometry,
 }
 
 uint64_t decodePageTableBytes(const RuntimeGeometry &geometry, uint32_t pages) {
-  return alignUp(checkedMultiply(bytesFor<SplashKvPage>(uint64_t{kMaximumPageTableEntries} * pages),
+  const uint32_t entries = decodePageTableEntries(geometry.target);
+  return alignUp(checkedMultiply(bytesFor<SplashKvPage>(uint64_t{entries} * pages),
                                  geometry.target.lanes, "decode tensor"));
 }
 
