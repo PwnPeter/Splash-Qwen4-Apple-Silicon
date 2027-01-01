@@ -2230,24 +2230,40 @@ void qsaScratchCoversWindow(MetalBackend &backend) {
     const auto covers = [&](std::string_view family, const model::Qwen4ExpWeights &targetWeights,
                             const model::QwenTargetGeometry &geometry, uint32_t window) {
       const model::Qwen4Steps steps(targetWeights, geometry, backend, 1);
-      const model::Qwen4Scratch prefill = steps.prefillScratch(0, transient(geometry), window),
+      const MetalBuffer prefillTransient = transient(geometry);
+      const model::Qwen4Scratch prefill = steps.prefillScratch(0, prefillTransient, window),
                                 verify = steps.verifyScratch(geometry.stepRows());
       const uint64_t scores = uint64_t{prefill.scoreRows} * prefill.maskWords * 32;
       const std::string name = std::string(family) + "'s " + std::to_string(window) + "-token window";
-      // Every history must be copied out before the mix and QSA can use PLE's streams.
+      const auto disjoint = [](const MetalBuffer &a, const MetalBuffer &b) {
+        const auto *ab = static_cast<const uint8_t *>(a.contents()), *bb = static_cast<const uint8_t *>(b.contents());
+        return ab + a.sizeBytes() <= bb || bb + b.sizeBytes() <= ab;
+      };
+      // Prefill overlays the PLE/hyper-mix union and the QSA union at offset 0 of transient; decode overlays its
+      // intra-layer PLE/hyper-mix tensors with QSA while keeping pleConvolution, qsaKeys and qsaBlockKeys apart.
       const uint64_t stream = uint64_t{kChunk} * geometry.streamWidth() * sizeof(uint16_t);
-      const auto *base = static_cast<const uint8_t *>(prefill.qsaScores.contents());
-      check(prefill.qsaScores.sizeBytes() >= std::max(scores * sizeof(float), 3 * stream) &&
-                prefill.pleRows.contents() == prefill.qsaMask.contents() &&
+      const auto *base = static_cast<const uint8_t *>(prefillTransient.contents());
+      check(prefill.qsaScores.sizeBytes() >= scores * sizeof(float) &&
                 prefill.gate.contents() == base &&
                 prefill.pleConvolution.contents() == prefill.gate.contents() &&
                 prefill.pleGated.contents() == base + stream &&
                 prefill.pleGated.sizeBytes() == 2 * stream &&
                 prefill.normalized.contents() == base + 2 * stream &&
-                verify.pleConvolution.contents() != verify.gate.contents() &&
-                verify.pleConvolution.contents() != verify.normalized.contents() &&
-                verify.pleGated.contents() != verify.qsaScores.contents(),
-            "only prefill reuses the PLE streams for the mix and QSA scores of " + name);
+                disjoint(prefill.pleGated, prefill.pleRows) &&
+                disjoint(prefill.pleRows, prefill.pleValue) &&
+                disjoint(prefill.qsaMask, prefill.qsaScores) &&
+                disjoint(verify.gate, verify.pleGated) &&
+                disjoint(verify.gate, verify.normalized) &&
+                disjoint(verify.pleGated, verify.pleRows) &&
+                disjoint(verify.pleRows, verify.pleValue) &&
+                disjoint(verify.pleConvolution, verify.gate) &&
+                disjoint(verify.pleConvolution, verify.normalized) &&
+                disjoint(verify.pleConvolution, verify.pleGated) &&
+                disjoint(verify.pleConvolution, verify.qsaScores) &&
+                disjoint(verify.qsaKeys, verify.qsaScores) &&
+                disjoint(verify.qsaBlockKeys, verify.qsaScores) &&
+                verify.gate.contents() == verify.indexerQuery.contents(),
+            "disjoint PLE/QSA transient aliasing holds in prefill and decode for " + name);
       check(geometry.contextTokens() == window && selects(prefill, kChunk, {window - kChunk}) &&
                 selects(verify, kVerify, std::vector<uint32_t>(verifyLanes, window - kVerify)) &&
                 selects(verify, kBlock, std::vector<uint32_t>(blockLanes, window - 2)),

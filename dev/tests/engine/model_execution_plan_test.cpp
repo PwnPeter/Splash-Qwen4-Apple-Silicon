@@ -1192,6 +1192,14 @@ void checkServedContextScratchBounds() {
   const uint64_t capDecode = model::plannedDecodeBytes(capped, plans);
   require(fullPrefill > capPrefill + (40ULL << 20) && fullDecode > capDecode + (10ULL << 20),
           "servedContextCap did not reclaim expected QSA scratch bytes");
+  // Disjoint PLE/QSA aliasing keeps Qwen4-35B-A3B prefill transient <= Gdn (113.62 MiB) and trims 4.5 MiB from decode.
+  const auto four = model::RuntimeGeometry::from(loaded, kv::Format::Nvfp4, ops::GdnStateFormat::BFloat16, parts, 4,
+                                                 false, plans.hyperStreamElement(), false, 102400);
+  const auto preLayout = model::prefillArenaLayout(four, plans);
+  require(four.targetScratch.transient == (112ULL << 20) &&
+              four.targetScratch.transient <= preLayout.target.bytes - preLayout.target.carriedBytes &&
+              four.targetScratch.decode < (12ULL << 20),
+          "Qwen4Steps PLE/QSA aliasing did not reclaim expected prefill and decode scratch");
 }
 
 int main() {
@@ -1236,9 +1244,9 @@ int main() {
                               {248'381'440, 240'861'184, 240'861'184});
     checkArenasHoldTheirLanes("Qwen3.6-35B-A3B of oQh experts", trellisExperts(), {108'888'064, 101'744'640},
                               {320'536'576, 312'983'552, 312'983'552});
-    // PLE and the mixer share their row buffers with the block scores.
+    // PLE and the mixer share their row buffers with the block scores in both prefill and decode.
     checkArenasHoldTheirLanes("Qwen3.8-Flash-Next", loadedModel<model::Qwen4ExpWeights>(),
-                              {136'249'344, 127'664'128}, {365'707'264, 362'823'680, 362'823'680});
+                              {130'351'104, 121'765'888}, {365'707'264, 362'823'680, 362'823'680});
     checkArenasHoldTheirLanes("Inkling-2-Mini", loadedModel<model::Inkling2LoopWeights>(),
                               {147'800'064, 143'425'536}, {387'170'304, 380'895'232, 380'895'232});
     checkArenasHoldTheirLanes("Muse-Glimmer-1.5-30B", loadedModel<model::MuseGlimmerWeights>(),
