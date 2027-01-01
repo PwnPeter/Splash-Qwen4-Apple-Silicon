@@ -1,5 +1,5 @@
 Splash · Qwen4 35B A3B on Apple Silicon (Metal 4 / Apple9 & Apple10)
-Copyright (c) 2026 PwnPeter
+Copyright (c) 2026-2027 PwnPeter
 Copyright (c) 2026 Inco AI / Splash Contributors
 
 This repository is a performance-optimized fork of incoai/splash licensed
@@ -12,6 +12,15 @@ autoregressive witness (--no-draft / --verify-rows one) and standalone
 EXACT_512 parity harness with configurable --max-memory budget, served-context-
 bounded QSA scratch and in-place disjoint PLE gate/convolution stream aliasing
 reclaiming 94.9 MiB of Metal scratch into permanent ExpertStore UMA slots,
+full prefill/decode disjoint PLE/QSA scratch aliasing, PrefillArena idle
+transient tail sharing with DecodeTensor::Logits and served-context-capped
+decode page/index tables reclaiming an additional 72.8 MiB (167.7 MiB total
+cumulative scratch reclaim, +162 permanent ExpertStore slots at 4 lanes / +58
+to +174 live slots at 1 lane on M4 16 GB at 0 swap), fused Metal greedy
+LM-head argmax across S=1..32 eliminating full-vocab fp32 logits DRAM
+round-trips at <=16 KiB threadgroup memory, idle empty KV extent trimming and
+host-pressure post-release refill quiet-window protection, tight-budget
+relaunch QSA scratch clamping and resident-proportional GGUF load staging,
 loan-balanced ExpertStore elastic chunk growth (aboveOwnFloor) and worst-case
 commandLoads streaming round bounds, pipelined GgufLoadSession startup overlap,
 256-row ascending-LBA SparseRowStore prefetch sorting, zero-allocation
@@ -34,11 +43,12 @@ resource-table caching, 4 MiB buffered GGUF header parsing, 32 MiB batched
 GGUF GPU staging, parallel WeightImages zero-fill, 64-token cycling streamed-
 PLE warmup, single-mutex batch-retired SparseRowStore PLE hints, bounded
 SsdReaders pool wakeups, MemoryGovernor soft-warning hardening, benchmarks,
-visual assets, and documentation — are Copyright (c) 2026 PwnPeter.
+visual assets, and documentation — are Copyright (c) 2026-2027 PwnPeter.
 
 Any redistribution, fork, or derivative work MUST preserve the Apache-2.0
-LICENSE and this NOTICE file crediting both PwnPeter and upstream
-Inco AI / Splash Contributors, in accordance with Apache License 2.0 §4(c)-(d).
+LICENSE and this NOTICE file crediting PwnPeter, upstream Inco AI / Splash
+Contributors, and third-party inspirations listed below, in accordance with
+Apache License 2.0 §4(c)-(d).
 
 Trademarks: Apple, Apple Silicon, Mac, Mac mini, Metal, and Qwen names and
 marks shown in assets/ and documentation belong to their respective owners.
@@ -51,6 +61,11 @@ Upstream & Third-Party Credits
 
 - Upstream Engine: incoai/splash (Apache License 2.0, Copyright (c) 2026
   Inco AI / Splash Contributors — https://github.com/incoai/splash).
+- Fused LM-Head Argmax Design Inspiration: zouyee/dmlx (Apache License 2.0 —
+  https://github.com/zouyee/dmlx, commit 95721663).
+- Unified-Memory Idle KV Extent Trim & Host-Pressure Refill Quiet-Window
+  Design Inspiration: gufo-org/gufo (MIT License —
+  https://github.com/gufo-org/gufo, PR #2756 / commit 123c2398).
 - Model Weights & Draft (not included): Qwen/Qwen4-35B-A3B
   (https://huggingface.co/Qwen/Qwen4-35B-A3B), Unsloth GGUF quantizations
   (https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), and the matching
