@@ -37,7 +37,12 @@ public:
   class LoadScope final {
   public:
     explicit LoadScope(TargetImages &target) : target_(target) {
-      target_.loadSession_ = std::make_shared<GgufLoadSession>(target_.backend_);
+      uint64_t residentBytes = 0;
+      for (const gguf::Image &image : *target_.images_)
+        if (!image.streamedRows) residentBytes += image.bytes;
+      // Bound transient ping-pong staging to <= 25% (2 * 1/8) of resident image bytes for small models
+      // while keeping full 32 MiB batches on production models (>= 256 MiB resident weights).
+      target_.loadSession_ = std::make_shared<GgufLoadSession>(target_.backend_, residentBytes / 8);
     }
     ~LoadScope() { target_.loadSession_.reset(); }
     LoadScope(const LoadScope &) = delete;

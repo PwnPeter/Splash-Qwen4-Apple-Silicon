@@ -1224,7 +1224,7 @@ void GgufLoadSession::writeImage(const metal::MetalBuffer &image, const gguf::Im
   std::vector<GpuBatch> batches;
   for (size_t i = 0; i < gpuChunks.size(); ++i) {
     const uint64_t need = gpuChunks[i].stagingBytes;
-    if (batches.empty() || batches.back().bytes + need > kGgufRepackStagingBytes) {
+    if (batches.empty() || batches.back().bytes + need > stagingCap_) {
       batches.push_back({i, 1, need, {0}});
     } else {
       GpuBatch &batch = batches.back();

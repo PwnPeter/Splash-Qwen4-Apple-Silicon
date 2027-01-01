@@ -744,8 +744,20 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         streamed.plan ? streamed.plan->spill : KvSpillPlan{}, stores.expertBytes ? in.groupPages : 0,
         requestedContextTokens};
     EngineMemoryPlanResult result = evaluateEngineMemoryPlan(device, modelProfile, memoryLimit);
-    while (result.plan && modelProfile.footprint.runtime.holdShardedSelection(asked, result.plan->maximumContextTokens()))
+    while (result.plan && modelProfile.footprint.runtime.holdShardedSelection(asked, result.plan->maximumContextTokens())) {
+      const uint32_t cap = modelProfile.footprint.runtime.contextCapTokens;
+      if (modelProfile.footprint.runtime.scratchContextTokens && cap < modelProfile.footprint.runtime.scratchContextTokens) {
+        const bool sharded = modelProfile.footprint.runtime.shardedSelection;
+        modelProfile.footprint.runtime = model::plannedRuntimeMemory(
+            config.model, files.geometry, operators, config.kvFormat, config.stateFormat,
+            {.experts = stores.expertBytes != 0,
+             .tableRowBytes = stores.tableBytes ? files.weights.tableRowBytes : 0,
+             .kv = streamed.plan && streamed.plan->spill.enabled},
+            in.lanes, sharded, cap);
+        modelProfile.footprint.runtime.contextCapTokens = cap;
+      }
       result = evaluateEngineMemoryPlan(device, modelProfile, memoryLimit);
+    }
     // A context asked for and the requests that run at once come before the scratch of joined experts.
     if (result.plan && modelProfile.footprint.runtime.joinExperts(result.plan->breakdown().dynamicBudgetBytes))
       if (EngineMemoryPlanResult joined = evaluateEngineMemoryPlan(device, modelProfile, memoryLimit);
@@ -815,7 +827,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     inputs = inputsOf(config.lanes);
     if (config.maximumMemoryBytes > inputs.hardBudgetBytes)
       logLine("--max-memory capped: its ", gibibytes(config.maximumMemoryBytes),
-              " exceed the budget for this model on this Mac, ", gibibytes(inputs.hardBudgetBytes), ".");
+              " exceed the most it can set on this Mac, ", gibibytes(inputs.hardBudgetBytes),
+              ", Metal's recommended working set less its margin.");
     // The automatic tier gives way where the start holds more without its staging and floors.
     if (stateStagingBytes && config.cacheDisk.automatic) {
       const AneFfnModel split =

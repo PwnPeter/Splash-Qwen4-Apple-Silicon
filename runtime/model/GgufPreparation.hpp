@@ -5,6 +5,7 @@
 #include "model/WeightImages.hpp"
 #include "model/WeightSource.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -38,7 +39,10 @@ void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &imag
 // verification checks, and releases all staging buffers so zero bytes stay allocated after load.
 class GgufLoadSession final {
 public:
-  explicit GgufLoadSession(metal::MetalBackend &backend) noexcept : backend_(backend) {}
+  explicit GgufLoadSession(metal::MetalBackend &backend,
+                           uint64_t stagingCap = kGgufRepackStagingBytes) noexcept
+      : backend_(backend),
+        stagingCap_(std::clamp<uint64_t>(stagingCap, 4ULL << 20, kGgufRepackStagingBytes)) {}
   ~GgufLoadSession();
   GgufLoadSession(const GgufLoadSession &) = delete;
   GgufLoadSession &operator=(const GgufLoadSession &) = delete;
@@ -52,6 +56,7 @@ private:
   void ensureRowIds(uint64_t count);
 
   metal::MetalBackend &backend_;
+  uint64_t stagingCap_ = kGgufRepackStagingBytes;
   std::array<metal::MetalBuffer, 2> staging_;
   std::array<uint64_t, 2> stagingBytes_{};
   metal::MetalBuffer rowIds_;

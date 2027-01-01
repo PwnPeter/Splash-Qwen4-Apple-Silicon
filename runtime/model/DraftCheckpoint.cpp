@@ -141,7 +141,9 @@ DraftCheckpointLoader::DraftCheckpointLoader(metal::MetalBackend &backend, Weigh
 }
 
 DraftCheckpointLoader::LoadScope::LoadScope(DraftCheckpointLoader &loader) : loader_(loader) {
-  loader_.loadSession_ = std::make_shared<GgufLoadSession>(loader_.backend_);
+  uint64_t residentBytes = 0;
+  for (const gguf::Image &image : loader_.planned_->images) residentBytes += image.bytes;
+  loader_.loadSession_ = std::make_shared<GgufLoadSession>(loader_.backend_, residentBytes / 8);
 }
 
 DraftCheckpointLoader::LoadScope::~LoadScope() { loader_.loadSession_.reset(); }

@@ -2260,9 +2260,13 @@ void testShardedSelectionOnlyWhereTheContextReachesIt(const char *metallibPath) 
     return started;
   };
   const Started below = start(131'072), past = start(163'840), automatic = start(0);
-  require(!below.sharded && past.sharded && past.planned - below.planned == 8'404'992 &&
-              past.allocated - below.allocated == 8'404'992,
-          "Flash-Next's decode arena did not hold sharded selection's scratch past --max-context 128K alone (" +
+  // Decode QSA scores/masks and page tables scale with served context cap in addition to shardedSelectionBytes
+  // (8,404,992 B), so 128K -> 160K adds shardedSelectionBytes plus the 32K served-context scratch delta (2,228,224 B).
+  constexpr uint64_t kFlashNext32kDecodeContextDelta = 2'228'224;
+  require(!below.sharded && past.sharded && past.taken == 8'404'992 &&
+              past.planned - below.planned == past.taken + kFlashNext32kDecodeContextDelta &&
+              past.allocated - below.allocated == past.planned - below.planned,
+          "Flash-Next's decode arena did not hold sharded selection and served-context scratch past --max-context 128K (" +
               std::to_string(past.planned - below.planned) + " bytes planned, " +
               std::to_string(past.allocated - below.allocated) + " allocated)");
   require(automatic.context > 131'072 && automatic.sharded,
