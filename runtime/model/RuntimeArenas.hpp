@@ -61,12 +61,14 @@ struct RuntimeGeometry final {
                                             uint32_t lanes = ExecutionLimits::defaultLanes,
                                             bool shardedSelection = true,
                                             ops::FloatOutput streamElement = ops::FloatOutput::Float32,
-                                            bool joinsExperts = false) {
+                                            bool joinsExperts = false,
+                                            uint32_t scratchContextTokens = 0) {
     const DFlashDraftLayout &draft = model.draft.layout;
     return from(model.descriptor, draft,
                 std::visit([&](const auto &weights) { return qwenTargetGeometry(weights, draft.targetLayerIds()); },
                            model.target),
-                kvFormat, stateFormat, parts, lanes, shardedSelection, streamElement, joinsExperts);
+                kvFormat, stateFormat, parts, lanes, shardedSelection, streamElement, joinsExperts,
+                scratchContextTokens);
   }
   // The same, with the cached states in the form `states` holds them.
   [[nodiscard]] static RuntimeGeometry from(const LoadedModel &model, kv::Format kvFormat,
@@ -74,9 +76,11 @@ struct RuntimeGeometry final {
                                             uint32_t lanes = ExecutionLimits::defaultLanes,
                                             bool shardedSelection = true,
                                             ops::FloatOutput streamElement = ops::FloatOutput::Float32,
-                                            bool joinsExperts = false) {
+                                            bool joinsExperts = false,
+                                            uint32_t scratchContextTokens = 0) {
     RuntimeGeometry result =
-        from(model, kvFormat, states.format, parts, lanes, shardedSelection, streamElement, joinsExperts);
+        from(model, kvFormat, states.format, parts, lanes, shardedSelection, streamElement, joinsExperts,
+             scratchContextTokens);
     result.target.stateLayout.cachedCodes = states.cachedCodes;
     return result;
   }
@@ -87,7 +91,8 @@ struct RuntimeGeometry final {
                                             uint32_t lanes = ExecutionLimits::defaultLanes,
                                             bool shardedSelection = true,
                                             ops::FloatOutput streamElement = ops::FloatOutput::Float32,
-                                            bool joinsExperts = false) {
+                                            bool joinsExperts = false,
+                                            uint32_t scratchContextTokens = 0) {
     if (!lanes || lanes > ExecutionLimits::maximumBatchWidth)
       throw std::invalid_argument("invalid model runtime lanes");
     if (const std::optional<std::string> refusal = kvFormatRefusal(descriptor, kvFormat))
@@ -95,6 +100,7 @@ struct RuntimeGeometry final {
     RuntimeGeometry result;
     target.lanes = lanes;
     target.shardedSelection = shardedSelection;
+    target.servedContextCap = scratchContextTokens;
     target.hyperStreamElement = streamElement;
     result.draft = draft;
     result.target = std::move(target);

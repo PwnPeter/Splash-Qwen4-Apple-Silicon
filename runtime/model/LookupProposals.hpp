@@ -136,6 +136,8 @@ public:
   // Whether a lane that may retain `rows` rows needs the draft beside a chain of `chances`. Its anchor alone needs it
   // too, unless a sure token follows: the draft's chances size the next step.
   [[nodiscard]] static bool needsDraft(std::span<const float> chances, uint32_t rows);
+  // The next cycle only needs the decision, not a vector of cumulative rates.
+  [[nodiscard]] bool needsCopyDraft(bool samples, uint32_t length, uint32_t usable, uint32_t rows) const;
   // `verified` in depth order; `accepted`: how many before the first rejection, past which tokens are no labels.
   void observe(bool samples, uint32_t length, std::span<const LookupAgreement> verified, uint32_t accepted);
 

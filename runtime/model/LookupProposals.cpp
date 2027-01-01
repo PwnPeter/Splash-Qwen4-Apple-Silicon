@@ -131,6 +131,7 @@ float LookupAcceptance::rate(bool samples, uint32_t length, uint32_t depth, Look
 
 std::vector<float> LookupAcceptance::chances(bool samples, uint32_t length, uint32_t tokens) const {
   std::vector<float> chances;
+  chances.reserve(tokens);
   float chance = 1.0F;
   for (uint32_t depth = 0; depth < tokens; ++depth)
     chances.push_back(chance *= rate(samples, length, depth, LookupAgreement::Unknown));
@@ -140,6 +141,15 @@ std::vector<float> LookupAcceptance::chances(bool samples, uint32_t length, uint
 bool LookupAcceptance::needsDraft(std::span<const float> chances, uint32_t rows) {
   const uint32_t tokens = std::max(rows, 2U) - 1;
   return chances.size() < tokens || chances[tokens - 1] < kSure;
+}
+
+bool LookupAcceptance::needsCopyDraft(bool samples, uint32_t length, uint32_t usable, uint32_t rows) const {
+  const uint32_t needed = std::max(rows, 2U) - 1;
+  if (usable < needed) return true;
+  float chance = 1.0F;
+  for (uint32_t depth = 0; depth < needed; ++depth)
+    chance *= rate(samples, length, depth, LookupAgreement::Unknown);
+  return chance < kSure;
 }
 
 void LookupAcceptance::observe(bool samples, uint32_t length, std::span<const LookupAgreement> verified,

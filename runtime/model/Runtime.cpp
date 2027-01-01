@@ -603,7 +603,7 @@ struct Runtime::Impl {
         geometry(RuntimeGeometry::from(value.model, value.kvPages.layout().format, value.stateStorage.layout().target,
                                        StreamedParts::loaded(value.model, value.blockCache != nullptr), value.lanes,
                                        value.shardedSelection, value.operators.hyperStreamElement(),
-                                       value.joinsExperts)),
+                                       value.joinsExperts, value.scratchContextTokens)),
         operators(value.operators),
         kvPages(value.kvPages),
         states(value.stateStorage),
@@ -1776,7 +1776,7 @@ struct Runtime::Impl {
   // Creates the pipelines of a chunk after the longest history, without running it. It overwrites the chunk's
   // inputs, which every prompt writes anew. The FFN is planned on the GPU, where it runs once the ANE split stops.
   void prepareLongestPrefill(const Request &entry, uint32_t rows) {
-    const uint32_t context = geometry.target.contextTokens(), history = context - rows;
+    const uint32_t context = geometry.target.scratchContextTokens(), history = context - rows;
     const std::vector<uint32_t> tokens(context);
     const std::vector<uint32_t> pages(kv::pagesOf(context));
     const LaneTables tables = laneTables(entry.stateLane);
@@ -1807,7 +1807,7 @@ struct Runtime::Impl {
   // Creates the pipelines of every prepared decode step after the longest history, without running them. It
   // overwrites the lanes' inputs, which every decode writes anew.
   void prepareLongestVerify(std::span<Request *const> entries) {
-    const uint32_t history = geometry.target.contextTokens() - kDecodeRows;
+    const uint32_t history = geometry.target.scratchContextTokens() - kDecodeRows;
     const std::vector<uint32_t> tokens(history);
     const std::vector<uint32_t> pages(kv::pagesOf(history + kDecodeRows));
     std::vector<ModelBatchItem> items(entries.size());
@@ -2488,10 +2488,17 @@ struct Runtime::Impl {
     return {.chances = copyChances(entry, chain, length)};
   }
 
-  // The chances of the copy the lane goes on with once it retained `rows` rows.
-  std::vector<float> nextCopyChances(const Request &entry, uint32_t rows) const {
-    const std::span<const uint32_t> copy = entry.lookup.proposals(rows + kDecodeRows - 1);
-    return copyChances(entry, copy.subspan(std::min<size_t>(rows, copy.size())), entry.lookup.match().length + rows);
+  // Only the look-ahead decision is needed. Keep the current cycle's full curve.
+  bool needsNextDraft(const Request &entry, uint32_t rows) const {
+    const auto copy = entry.lookup.proposals(rows + kDecodeRows - 1);
+    if (copy.size() < rows + kDecodeRows - 1) return true;
+    const auto policy = samplingPolicy(entry);
+    const auto tail = copy.subspan(rows);
+    if (policy.excludesStopTokens && std::ranges::any_of(tail, [&](uint32_t token) {
+          return isStopToken(geometry, token);
+        })) return true;
+    return lookupAcceptance.needsCopyDraft(policy.samples(), entry.lookup.match().length + rows,
+                                           static_cast<uint32_t>(tail.size()), kDecodeRows);
   }
 
   // A lane's tree as its last cycle grew it: the scores are pairs of draft probability and estimate.
@@ -3712,7 +3719,7 @@ Runtime::decodeAsync(const BatchPlan &plan,
       drafted = drafted || LookupAcceptance::needsDraft(proposals[lane].chances, std::min(most, holds[lane]));
       // The next step is not chosen yet and may give the lane a whole block.
       if (canContinue && !ahead)
-        ahead = LookupAcceptance::needsDraft(impl_->nextCopyChances(entry, laneResult.maximumRetained), kDecodeRows);
+        ahead = impl_->needsNextDraft(entry, laneResult.maximumRetained);
     }
     if (const auto cutoff = Impl::samplingPolicy(entry).thinkingCutoff) {
       laneResult.endDrafts = cutoff->replacedProposals();
@@ -4581,6 +4588,7 @@ ModelMemoryPlan memoryPlanOf(const ModelDescriptor &descriptor, ops::GdnStateFor
           plannedDecodeBytes(geometryOf(true, false), operators) -
               plannedDecodeBytes(geometryOf(false, false), operators),
           std::numeric_limits<uint32_t>::max(),
+          geometry.target.servedContextCap,
           false,
           joins ? plannedPrefillBytes(geometryOf(sharded, true), operators) -
                       plannedPrefillBytes(geometry, operators)
@@ -4594,10 +4602,10 @@ ModelMemoryPlan plannedRuntimeMemory(const LoadedModel &model,
                                      const ops::ExecutionPlans &operators,
                                      kv::Format kvFormat,
                                      ops::GdnStateFormat stateFormat, StreamedParts parts, uint32_t lanes,
-                                     bool shardedSelection) {
+                                     bool shardedSelection, uint32_t scratchContextTokens) {
   const auto geometry = [&](bool sharded, bool joinsExperts) {
     return RuntimeGeometry::from(model, kvFormat, stateFormat, parts, lanes, sharded, operators.hyperStreamElement(),
-                                 joinsExperts);
+                                 joinsExperts, scratchContextTokens);
   };
   return memoryPlanOf(model.descriptor, stateFormat, shardedSelection, operators, geometry);
 }
@@ -4605,10 +4613,10 @@ ModelMemoryPlan plannedRuntimeMemory(const LoadedModel &model,
 ModelMemoryPlan plannedRuntimeMemory(const ModelDescriptor &descriptor, const QwenTargetGeometry &target,
                                      const ops::ExecutionPlans &operators, kv::Format kvFormat,
                                      ops::GdnStateFormat stateFormat, StreamedParts parts, uint32_t lanes,
-                                     bool shardedSelection) {
+                                     bool shardedSelection, uint32_t scratchContextTokens) {
   const auto geometry = [&](bool sharded, bool joinsExperts) {
     return RuntimeGeometry::from(descriptor, descriptor.draft, target, kvFormat, stateFormat, parts, lanes, sharded,
-                                 operators.hyperStreamElement(), joinsExperts);
+                                 operators.hyperStreamElement(), joinsExperts, scratchContextTokens);
   };
   return memoryPlanOf(descriptor, stateFormat, shardedSelection, operators, geometry);
 }

@@ -41,12 +41,14 @@ constexpr uint32_t maskWords(uint32_t contextTokens) {
           31) /
          32;
 }
-uint32_t maskWords(const QwenTargetGeometry &g) { return maskWords(g.contextTokens()); }
+uint32_t maskWords(const QwenTargetGeometry &g) { return maskWords(g.scratchContextTokens()); }
 uint32_t scoreStride(const QwenTargetGeometry &g) { return maskWords(g) * 32; }
-// A prefill's score scratch: at least half a batch at the window's end. PLE's rows, 4 streams wide, lie over it too.
+// A prefill's score scratch: at least half a batch at the served context end. PLE's gate and convolution input share
+// the first 1x stream slab (ngram_embedding_gate reads gate strictly before its threadgroup barriers and writes
+// pleConvolution), followed by 2x for fp32 pleGated; hyper-mix uses gate [0..1x) and normalized [2x..3x), disjoint.
 uint64_t prefillScoreBytes(const QwenTargetGeometry &g) {
   return std::max(bytesFor<float>(uint64_t{kPrefillScoreRows / 2} * scoreStride(g)),
-                  4 * bytesFor<uint16_t>(uint64_t{kChunkRows} * g.streamWidth()));
+                  3 * bytesFor<uint16_t>(uint64_t{kChunkRows} * g.streamWidth()));
 }
 
 // The block lists are sized as lists of four rows.
@@ -233,6 +235,8 @@ QwenTargetScratchBytes Qwen4Steps::allocatedBytes() const noexcept {
 
 Qwen4Scratch Qwen4Steps::prefillScratch(uint32_t index, const metal::MetalBuffer &transient, uint32_t end) const {
   if (index >= prefillChunks_) throw std::out_of_range("Qwen4 prefill chunk");
+  if (end > geometry_.scratchContextTokens())
+    throw std::out_of_range("Qwen4 prefill exceeds served QSA scratch context");
   const uint32_t words = maskWords(end);
   Qwen4Scratch scratch{.scoreRows = static_cast<uint32_t>(std::min<uint64_t>(
                            kPrefillScoreRows, prefillScoreBytes(geometry_) / bytesFor<float>(uint64_t{words} * 32) /
@@ -249,10 +253,10 @@ Qwen4Scratch Qwen4Steps::prefillScratch(uint32_t index, const metal::MetalBuffer
   if (!transient) return scratch;
   // Over the QSA scores and bitmaps, live only between mixes; a verify keeps its convolution until its commit.
   const uint64_t bytes = bytesFor<uint16_t>(uint64_t{kChunkRows} * geometry_.streamWidth());
-  scratch.normalized = backend_.view(scratch.qsaScores, 0, bytes);
-  scratch.gate = backend_.view(scratch.qsaScores, bytes, bytes);
-  scratch.pleConvolution = scratch.normalized;
-  scratch.pleGated = backend_.view(scratch.qsaScores, 2 * bytes, 2 * bytes);
+  scratch.gate = backend_.view(scratch.qsaScores, 0, bytes);
+  scratch.pleConvolution = scratch.gate;
+  scratch.pleGated = backend_.view(scratch.qsaScores, bytes, 2 * bytes);
+  scratch.normalized = backend_.view(scratch.qsaScores, 2 * bytes, bytes);
   const uint64_t rows = bytesFor<uint16_t>(uint64_t{kChunkRows} * geometry_.pleWidth());
   scratch.pleRows = backend_.view(scratch.qsaMask, 0, rows);
   scratch.pleValue =

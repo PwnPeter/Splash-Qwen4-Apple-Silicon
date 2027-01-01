@@ -439,10 +439,32 @@ void outcomesOfCycles() {
           "verify rows past the tree were accepted");
 }
 
+static void nextDraftParity() {
+  LookupAcceptance rates;
+  const std::array<LookupAgreement, 3> labels{LookupAgreement::Unknown, LookupAgreement::Top,
+                                              LookupAgreement::Absent};
+  for (bool samples : {false, true}) {
+    for (uint32_t length : {3u, 4u, 7u, 8u, 15u, 16u, 31u, 32u, 63u, 64u, 80u}) {
+      for (uint32_t epoch = 0; epoch < 2; ++epoch) {
+        for (uint32_t usable = 0; usable <= 15; ++usable) {
+          auto original = rates.chances(samples, length, usable);
+          original.resize(15, 0.0F);
+          for (uint32_t rows = 1; rows <= 16; ++rows)
+            require(rates.needsCopyDraft(samples, length, usable, rows) ==
+                        LookupAcceptance::needsDraft(original, rows),
+                    "look-ahead changed the draft decision");
+        }
+        rates.observe(samples, length, labels, 1);
+      }
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   try {
     if (argc != 2)
       throw std::runtime_error("usage: lookup-proposals FIXTURE");
+    nextDraftParity();
     searchedSequences();
     revisitsEarlierBranches();
     longestThenMostRecent();

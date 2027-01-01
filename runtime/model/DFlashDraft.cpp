@@ -398,6 +398,7 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
                                           DraftCheckpointLoader &files,
                                           DFlashDraftLayout layout) {
   const uint64_t allocationBaseline = backend.memoryStats().allocatedBytes;
+  const DraftCheckpointLoader::LoadScope scope(files);
   DFlashDraftWeights result;
   result.layout = layout;
   result.layers.reserve(layout.layers);
@@ -457,6 +458,7 @@ DFlashDraftWeights loadDFlashDraftWeights(metal::MetalBackend &backend,
     result.files.push_back(file.finish());
   }
 
+  scope.finish();
   result.actualAllocatedBytes = metal::allocationDelta(
       allocationBaseline, backend.memoryStats().allocatedBytes);
   return result;

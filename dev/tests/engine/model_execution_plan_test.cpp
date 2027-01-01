@@ -1168,6 +1168,32 @@ void checkPairedExperts() {
   require(!pairs(4, 9) && !pairs(0, 10), "experts run beside a mixer that needs them, or on Apple9");
 }
 
+void checkServedContextScratchBounds() {
+  const model::LoadedModel loaded =
+      loadedModel<model::Qwen4ExpWeights>(model::kQwen4_35BLayout, test::qwen4_35bDraft());
+  const model::StreamedParts parts = model::StreamedParts::loaded(loaded);
+  const ops::ExecutionPlans plans = plansOf(9);
+  const auto full = model::RuntimeGeometry::from(loaded, kv::Format::Nvfp4, ops::GdnStateFormat::BFloat16, parts, 1,
+                                                 true, plans.hyperStreamElement(), false, 0);
+  const auto capped = model::RuntimeGeometry::from(loaded, kv::Format::Nvfp4, ops::GdnStateFormat::BFloat16, parts, 1,
+                                                   true, plans.hyperStreamElement(), false, 102400);
+  const auto tiny = model::RuntimeGeometry::from(loaded, kv::Format::Nvfp4, ops::GdnStateFormat::BFloat16, parts, 1,
+                                                 true, plans.hyperStreamElement(), false, 512);
+  const auto over = model::RuntimeGeometry::from(loaded, kv::Format::Nvfp4, ops::GdnStateFormat::BFloat16, parts, 1,
+                                                 true, plans.hyperStreamElement(), false, 2000000);
+  require(full.target.scratchContextTokens() == full.target.contextTokens() &&
+              capped.target.scratchContextTokens() == 102400 &&
+              tiny.target.scratchContextTokens() == model::ExecutionLimits::prefillTokenBudget &&
+              over.target.scratchContextTokens() == full.target.contextTokens(),
+          "servedContextCap clamping violated bounds");
+  const uint64_t fullPrefill = model::plannedPrefillBytes(full, plans);
+  const uint64_t capPrefill = model::plannedPrefillBytes(capped, plans);
+  const uint64_t fullDecode = model::plannedDecodeBytes(full, plans);
+  const uint64_t capDecode = model::plannedDecodeBytes(capped, plans);
+  require(fullPrefill > capPrefill + (40ULL << 20) && fullDecode > capDecode + (10ULL << 20),
+          "servedContextCap did not reclaim expected QSA scratch bytes");
+}
+
 int main() {
   try {
     checkPrefillAttentionHistory();
@@ -1212,12 +1238,13 @@ int main() {
                               {320'536'576, 312'983'552, 312'983'552});
     // PLE and the mixer share their row buffers with the block scores.
     checkArenasHoldTheirLanes("Qwen3.8-Flash-Next", loadedModel<model::Qwen4ExpWeights>(),
-                              {136'249'344, 127'664'128}, {401'555'456, 398'671'872, 398'671'872});
+                              {136'249'344, 127'664'128}, {365'707'264, 362'823'680, 362'823'680});
     checkArenasHoldTheirLanes("Inkling-2-Mini", loadedModel<model::Inkling2LoopWeights>(),
                               {147'800'064, 143'425'536}, {387'170'304, 380'895'232, 380'895'232});
     checkArenasHoldTheirLanes("Muse-Glimmer-1.5-30B", loadedModel<model::MuseGlimmerWeights>(),
                               {123'863'040, 104'251'392}, {481'427'456, 510'410'752, 510'410'752});
     checkShardedSelectionScratch();
+    checkServedContextScratchBounds();
     checkTargetArenaTransientAliasing("Qwen3.8-27B", loadedModel<model::Qwen3_8Weights>());
     checkTargetArenaTransientAliasing("Qwen3.6-35B-A3B", loadedModel<model::Qwen3_6MoeWeights>());
     checkTargetArenaTransientAliasing("Qwen3.5-122B",

@@ -2237,13 +2237,14 @@ void qsaScratchCoversWindow(MetalBackend &backend) {
       // Every history must be copied out before the mix and QSA can use PLE's streams.
       const uint64_t stream = uint64_t{kChunk} * geometry.streamWidth() * sizeof(uint16_t);
       const auto *base = static_cast<const uint8_t *>(prefill.qsaScores.contents());
-      check(prefill.qsaScores.sizeBytes() >= std::max(scores * sizeof(float), 4 * stream) &&
+      check(prefill.qsaScores.sizeBytes() >= std::max(scores * sizeof(float), 3 * stream) &&
                 prefill.pleRows.contents() == prefill.qsaMask.contents() &&
-                prefill.normalized.contents() == base &&
-                prefill.pleConvolution.contents() == prefill.normalized.contents() &&
-                prefill.gate.contents() == base + stream &&
-                prefill.pleGated.contents() == base + 2 * stream &&
+                prefill.gate.contents() == base &&
+                prefill.pleConvolution.contents() == prefill.gate.contents() &&
+                prefill.pleGated.contents() == base + stream &&
                 prefill.pleGated.sizeBytes() == 2 * stream &&
+                prefill.normalized.contents() == base + 2 * stream &&
+                verify.pleConvolution.contents() != verify.gate.contents() &&
                 verify.pleConvolution.contents() != verify.normalized.contents() &&
                 verify.pleGated.contents() != verify.qsaScores.contents(),
             "only prefill reuses the PLE streams for the mix and QSA scores of " + name);
@@ -2268,6 +2269,16 @@ void qsaScratchCoversWindow(MetalBackend &backend) {
     const model::Qwen4Scratch shorter = steps.prefillScratch(0, transient(native), 262'144);
     check(!selects(shorter, kChunk, {1'010'000 - kChunk}) && !lists(shorter, kChunk, {1'010'000 - kChunk}),
           "QSA scratch of the native window refuses the rows of YaRN's");
+    model::QwenTargetGeometry capped = qwen4;
+    capped.servedContextCap = 102'400;
+    const model::Qwen4Steps cappedSteps(qwen4Weights, capped, backend, 1);
+    bool refused = false;
+    try {
+      static_cast<void>(cappedSteps.prefillScratch(0, transient(capped), 102'401));
+    } catch (const std::out_of_range &) {
+      refused = true;
+    }
+    check(refused, "servedContextCap failed to refuse prefill past served context cap");
   }
   // 80 rows are past one decode tile, so every per-row tensor holds two row groups of 48 (ops::mostStorageRows).
   model::QwenTargetGeometry five(model::Qwen4ExpLayout{}, captured);

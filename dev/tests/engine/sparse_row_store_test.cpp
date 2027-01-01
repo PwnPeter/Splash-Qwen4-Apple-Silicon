@@ -415,6 +415,27 @@ void dropsAFailedPrefetch() {
   require(f.stage({20, 21, 22}).readRows == 1, "a stage did not read the row its prefetch failed to");
 }
 
+// Reversed-order prefetch hints within each 256-row window sweep disk in ascending LBA order while preserving
+// cross-window promptness (window 0 finishes before window 1).
+void prefetchesWindowsInAscendingLbaOrder() {
+  Fixture f(1000, 500, 0);
+  std::vector<uint64_t> order;
+  f.reader->hook = [&](uint64_t row) { order.push_back(row); };
+  std::vector<uint32_t> reversed;
+  // Window 0: 256 rows in descending order [765, 762, ..., 0]; Window 1: 44 rows in descending order [999, 998, ..., 956].
+  for (uint32_t row = 256; row-- > 0;) reversed.push_back(row * 3);
+  for (uint32_t row = 44; row-- > 0;) reversed.push_back(956 + row);
+  f.store->prefetch(reversed);
+  f.store->drainPrefetch();
+  require(order.size() == reversed.size(), "windowed prefetch dropped rows");
+  require(std::is_sorted(order.begin(), order.begin() + 256),
+          "prefetch did not sweep window 0 in ascending LBA order");
+  require(std::is_sorted(order.begin() + 256, order.end()),
+          "prefetch did not sweep window 1 in ascending LBA order");
+  require(order[0] == 0 && order[255] == 765 && order[256] == 956 && order.back() == 999,
+          "windowed prefetch leaked rows across the 256-row window boundary");
+}
+
 void countsReadsThroughTheFileCache(const std::filesystem::path &directory) {
   Fixture f(1000, 1000);
   require(!f.store->stats().fileCache, "a reader that keeps no page in the file cache reported pages");
@@ -648,6 +669,7 @@ int main() {
       skipsRowsInFlight();
       tearsDownWithAPrefetchInFlight();
       dropsAFailedPrefetch();
+      prefetchesWindowsInAscendingLbaOrder();
       concurrentUse();
       countsReadsThroughTheFileCache(directory.path());
       readsAnOpenFile(directory.path());

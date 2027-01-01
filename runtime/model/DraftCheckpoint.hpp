@@ -11,6 +11,7 @@
 namespace splash::model {
 
 struct DFlashDraftLayout;
+class GgufLoadSession;
 
 // Loads a DFlash2 checkpoint (config.json and safetensors) as the draft's block
 // images: projections become af4g64 planes, fractional_q4 ones Q4_K.
@@ -20,6 +21,19 @@ public:
                         const DFlashDraftLayout &layout);
   DraftCheckpointLoader(const DraftCheckpointLoader &) = delete;
   DraftCheckpointLoader &operator=(const DraftCheckpointLoader &) = delete;
+
+  // Activates cross-image CPU/GPU repack pipelining across a full draft load and releases staging buffers on exit.
+  class LoadScope final {
+  public:
+    explicit LoadScope(DraftCheckpointLoader &loader);
+    ~LoadScope();
+    LoadScope(const LoadScope &) = delete;
+    LoadScope &operator=(const LoadScope &) = delete;
+    void finish() const;
+
+  private:
+    DraftCheckpointLoader &loader_;
+  };
 
   [[nodiscard]] WeightFile layer(uint32_t index);
   [[nodiscard]] WeightFile model();
@@ -38,6 +52,7 @@ private:
   metal::MetalBackend &backend_;
   WeightImages &images_;
   std::shared_ptr<Planned> planned_;
+  std::shared_ptr<GgufLoadSession> loadSession_;
 };
 
 // The BF16 [hidden] embedding of the mask token, optional, in a safetensors

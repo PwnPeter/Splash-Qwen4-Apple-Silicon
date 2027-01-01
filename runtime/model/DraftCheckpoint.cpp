@@ -140,9 +140,19 @@ DraftCheckpointLoader::DraftCheckpointLoader(metal::MetalBackend &backend, Weigh
   planned_->images = planDraftImages(planned_->checkpoint, layout);
 }
 
+DraftCheckpointLoader::LoadScope::LoadScope(DraftCheckpointLoader &loader) : loader_(loader) {
+  loader_.loadSession_ = std::make_shared<GgufLoadSession>(loader_.backend_);
+}
+
+DraftCheckpointLoader::LoadScope::~LoadScope() { loader_.loadSession_.reset(); }
+
+void DraftCheckpointLoader::LoadScope::finish() const {
+  if (std::shared_ptr<GgufLoadSession> session = std::move(loader_.loadSession_)) session->flush();
+}
+
 WeightFile DraftCheckpointLoader::open(size_t index) {
   return loadImage(backend_, images_, "draft/", {planned_, &planned_->images[index]},
-                   [planned = planned_] { planned->checkpoint.checkUnchanged(); });
+                   [planned = planned_] { planned->checkpoint.checkUnchanged(); }, loadSession_);
 }
 
 WeightFile DraftCheckpointLoader::layer(uint32_t index) {

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="144" viewBox="0 0 880 144">
-  <title>Prompt 100K: 508.1 tok/s &#183; Decode (1 user): 61.8 tok/s &#183; Cold Boot: 3.36 s &#183; 100K Context: 33.4 tok/s</title>
+  <title>Prompt 100K: 501.1 tok/s &#183; Decode (1 user): 54.0 tok/s &#183; Ready Boot: 2.86 s &#183; 100K Context: 44.3 tok/s</title>
   <g fill="#161b22" stroke="#30363d" stroke-width="1">
     <rect x="0.5" y="6.5" width="207" height="131" rx="12"/>
     <rect x="224.5" y="6.5" width="207" height="131" rx="12"/>
@@ -10,20 +10,20 @@
     <g font-size="12.5" font-weight="500" fill="#8b949e">
       <text x="18" y="36">Prompt 100K</text>
       <text x="242" y="36">Decode (1 user)</text>
-      <text x="466" y="36">Cold Boot</text>
+      <text x="466" y="36">Ready Boot</text>
       <text x="690" y="36">100K Context</text>
     </g>
     <g font-size="31" font-weight="700" fill="#f0f6fc">
-      <text x="18" y="80">508.1<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
-      <text x="242" y="80">61.8<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
-      <text x="466" y="80">3.36<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">s</tspan></text>
-      <text x="690" y="80">33.4<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="18" y="80">501.1<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="242" y="80">54.0<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="466" y="80">2.86<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">s</tspan></text>
+      <text x="690" y="80">44.3<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
     </g>
     <g font-size="11" font-weight="500">
-      <text x="18" y="112" fill="#3fb950">+6.3% vs Upstream &#183; 510.2 peak</text>
-      <text x="242" y="112" fill="#3fb950">62.4 warm &#183; 124.7 structured</text>
-      <text x="466" y="112" fill="#58a6ff">-27.1% vs Upstream &#183; 0 MiB swap</text>
-      <text x="690" y="112" fill="#58a6ff">34.7 peak &#183; 0/512 diffs &#183; vision</text>
+      <text x="18" y="112" fill="#3fb950">+1.0% vs v1.2 &#183; 520.7 at 16K</text>
+      <text x="242" y="112" fill="#3fb950">+4.5% code &#183; 105.0 table</text>
+      <text x="466" y="112" fill="#58a6ff">-20.9% vs Upstream &#183; -95 MiB</text>
+      <text x="690" y="112" fill="#58a6ff">+1.6% &#183; 0 swap &#183; vision 2/2</text>
     </g>
   </g>
 </svg>

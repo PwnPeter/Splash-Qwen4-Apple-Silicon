@@ -112,9 +112,12 @@ uint64_t arenaBytesOf(const model::ModelMemoryPlan &runtime) noexcept {
 model::ModelMemoryPlan plannedRuntime(const RuntimeResourcesConfig &config, const ModelFiles &files,
                                       const ops::ExecutionPlans &operators, uint32_t requestedContextTokens,
                                       uint32_t lanes, model::StreamedParts parts) {
+  const uint32_t scratchContext =
+      requestedContextTokens ? std::max(requestedContextTokens, config.relaunchContext) : 0;
   return model::plannedRuntimeMemory(config.model, files.geometry, operators, config.kvFormat, config.stateFormat,
                                      parts, lanes,
-                                     model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens));
+                                     model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens),
+                                     scratchContext);
 }
 
 // The stores were sized beside the arenas planned from the files; the loaded model's must be the same.
@@ -122,7 +125,7 @@ void requirePlannedArenas(const model::ModelMemoryPlan &planned, const RuntimeRe
                           const model::LoadedModel &loaded, const ops::ExecutionPlans &operators, bool kvSpills) {
   const model::ModelMemoryPlan runtime = model::plannedRuntimeMemory(
       loaded, operators, config.kvFormat, config.stateFormat, model::StreamedParts::loaded(loaded, kvSpills),
-      config.lanes, planned.shardedSelection);
+      config.lanes, planned.shardedSelection, planned.scratchContextTokens);
   if (arenaBytesOf(planned) != arenaBytesOf(runtime))
     throw std::runtime_error(std::string("the arenas of a runtime whose K/V ") +
                              (kvSpills ? "spills" : "is in memory") + " that the model's files planned, " +
@@ -1120,6 +1123,7 @@ model::RuntimeContext RuntimeResources::modelContext() {
           [key](std::string_view line) { ane::remember(key, line); },
           memoryPlan_.breakdown().maximumBatchWidth, memoryPlan_.model().footprint.runtime.shardedSelection,
           memoryPlan_.model().footprint.runtime.joinsExperts,
+          memoryPlan_.model().footprint.runtime.scratchContextTokens,
           memoryGovernor_->unheldAdmission()};
 }
 

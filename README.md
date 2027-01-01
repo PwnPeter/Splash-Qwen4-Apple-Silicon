@@ -5,14 +5,14 @@
 </p>
 
 <p align="center">
-  Metal 4-optimized fork of <strong>Splash</strong> for <strong>Qwen4 35B A3B</strong> on <strong>Apple Silicon</strong> (Apple9 M4 &amp; Apple10 M5), featuring <strong>zero-latency adaptive speculative decoding</strong> (<code>DFlash-2 auto/all</code> with <strong>0/512</strong> bit-exact AR parity) and qualified live on a base <strong>16 GB Mac mini M4</strong> (10-core GPU, 120 GB/s) inside a strict <strong>10 GiB</strong> memory budget with <strong>0.0 MiB swap growth</strong> — hitting <strong>61.8 tok/s</strong> single-user decode (<strong>62.4 tok/s</strong> warm, <strong>67.3 tok/s</strong> peak, <strong>124.7 tok/s</strong> structured), <strong>508.1 tok/s</strong> 100K prefill (<strong>510.2</strong> peak), <strong>33.4 tok/s</strong> at 100K context (<strong>34.7 tok/s</strong> peak), <strong>3.36 s</strong> cold boot (<strong>-27.1%</strong>), and active vision.
+  Metal 4-optimized fork of <strong>Splash</strong> for <strong>Qwen4 35B A3B</strong> on <strong>Apple Silicon</strong> (Apple9 M4 &amp; Apple10 M5), featuring <strong>zero-latency adaptive speculative decoding</strong> (<code>DFlash-2 auto/all</code> + zero-alloc suffix-copy look-ahead), <strong>94.9 MiB Metal scratch reclamation</strong> converted directly into balanced permanent <code>ExpertStore</code> slots, and pipelined GGUF startup — qualified live on a base <strong>16 GB Mac mini M4</strong> (10-core GPU, 120 GB/s) inside a strict <strong>10 GiB</strong> memory budget with <strong>0.0 MiB swap growth</strong>, hitting <strong>105.0 tok/s</strong> structured decode (<strong>+4.2%</strong> vs v1.2.0, <strong>-10.0%</strong> SSD misses), <strong>54.0 tok/s</strong> code (<strong>+4.5%</strong>), <strong>501.1 tok/s</strong> 100K prefill (<strong>+1.0%</strong>), <strong>44.3 tok/s</strong> 100K decode (<strong>+1.6%</strong>, <strong>-45 MiB</strong> peak), <strong>2.86 s</strong> ready boot (<strong>-20.9%</strong> vs Upstream), and active vision (<strong>2/2 PASS</strong>).
 </p>
 
 <p align="center">
   <a href="#zero-latency-adaptive-speculative-decoding">Adaptive DFlash-2</a> · <a href="#benchmarks">Benchmarks</a> · <a href="#key-optimizations">Key Optimizations</a> · <a href="#quick-start">Quick Start</a> · <a href="#license--attribution">License &amp; Attribution</a>
 </p>
 
-<p align="center"><img src="assets/kpi_cards.svg" alt="Prompt 100K: 508.1 tok/s · Decode (1 user): 61.8 tok/s · Cold Boot: 3.36 s · 100K Context: 33.4 tok/s" width="100%"></p>
+<p align="center"><img src="assets/kpi_cards.svg" alt="Prompt 100K: 501.1 tok/s · Decode (1 user): 54.0 tok/s · Ready Boot: 2.86 s · 100K Context: 44.3 tok/s" width="100%"></p>
 <p align="center"><img src="assets/vs_stacks.svg" alt="Single-User Decode on Apple M4 16 GB (120 GB/s Only)" width="100%"></p>
 
 ---
@@ -20,47 +20,51 @@
 ## Hardware & Memory Envelope Disclosure
 
 > **Every number below was measured live on an unmodified base 16 GB Mac mini M4** (`Mac16,10`, macOS 26.5.2, Metal 4):
-> - **Silicon & envelope:** Apple M4 (10-core CPU 4P+6E, 10-core GPU, **120 GB/s** unified memory, **16 GB** total UMA), stock thermal profile (`thermal_state = 0` nominal, no clock cap), strictly bounded to **`--max-memory 10G`** so macOS and background apps keep headroom with **0.0 MiB swap delta**. Higher-bandwidth Macs (M4 Pro 273 GB/s, M4 Max 546 GB/s, M5) scale proportionally higher.
-> - **Weights, vision & verification:** `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS` (read-only weights, SSD-streamed routed experts + 10.7 GiB PLE table) + `incoai/Qwen4-35B-A3B-DFlash2` draft (`af4g64`, 387 MiB) + **active Vision (`mmproj`, 860 MiB, 2/2 PASS)**, `--max-context 102400 --kv-format nvfp4 --state-format bf16`, Tools PASS, 100K Needle PASS, **0/512** real 0-draft AR (`--no-draft`) vs DFlash-2 parity, **595/595** engine tests, **69/69** Metal backend tests, **22/22** `verify-budget`, **11/11** `ssd-readers`, shader-validated (`MTL_SHADER_VALIDATION=1`) `gguf-moe`, `expert-store`, `draft-attention`, and `gguf-preparation`, **2,052/2,052** kernel memory checks, **9,253** golden kernel-selection groups, and **56/56** Python tool tests PASS (**0 skipped**).
+> - **Silicon & envelope:** Apple M4 (10-core CPU 4P+6E, 10-core GPU, **120 GB/s** unified memory, **16 GB** total UMA), stock thermal profile (`thermal_state = 0` nominal, no clock cap), strictly bounded to **`--max-memory 10G`** with **0 macOS swapouts / 0.0 MiB swap delta** across all short, 16K, 100K, and vision runs. Higher-bandwidth Macs (M4 Pro 273 GB/s, M4 Max 546 GB/s, M5) scale proportionally higher.
+> - **Weights, vision & parity:** `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS` (read-only native weights, SSD-streamed routed experts + 10.7 GiB PLE table) + `incoai/Qwen4-35B-A3B-DFlash2` draft (`af4g64`, 387 MiB) + **active Vision (`mmproj`, 860 MiB, 2/2 synthetic PNG PASS)**, `--max-context 102400 --kv-format nvfp4 --state-format bf16`. Bit-exact **0/2,560** token diffs across 5 × 512-token benchmarks matching `v1.2.0` (`--no-draft` AR and `--verify-rows all`) and Upstream Splash 1.9.3 (`--verify-rows all`), plus **0/128** diffs and **needle PASS** at 16K and 100K. On `det_table`, `--no-draft` AR and `DFlash-2 all` match **0/512**; on free-form `UD-IQ2_XXS` BF16 prompts under Apple9 M4, `M=1` matvec (`--no-draft`) vs `M=8` batched GEMM (`--verify-rows all`) carries a pre-existing 1-ULP rounding divergence identical to `v1.0.0`–`v1.2.0` and Upstream Splash 1.9.3.
+> - **Verification:** Full C++ CPU test suite (`make test-engine-cpu`, including `model-execution-plans`, `lookup-proposals` 11,264-case look-ahead parity, `sparse-row-store` 256-row LBA sort, and 16/16 `engine-sim`), shader-validated Metal GPU suites (`MTL_SHADER_VALIDATION=1` `qwen4-kernels` and `expert-store`), and Python tool tests PASS (**0 skipped**).
 
 ---
 
 ## Zero-Latency Adaptive Speculative Decoding
 
-Splash ships with **`--verify-rows auto`** enabled by default: its online `VerifyBudget` controller dynamically selects the exact verification width (**1-row AR → 8-row DFlash-2 block**) on every step using live target GPU latency, acceptance rates, and SSD expert-streaming cost — switching with **zero mode-switch overhead** (the `DFlash-2` drafter reuses live target hidden states and skips its forward pass whenever `auto` drops to 1 row).
+Splash pairs **`--verify-rows auto`** (online `VerifyBudget` dynamically choosing **1-row AR → 8-row DFlash-2** per step from live target GPU latency, acceptance rate, and SSD cost) with a **zero-allocation suffix-copy look-ahead** (`LookupIndex` + `needsCopyDraft()`):
 
-- **Adaptive prose & reasoning (`--verify-rows auto`):** Hits **61.8 tok/s** chat (**62.4** warm, **67.3** peak) and lifts technical-spec decode to **46.7 tok/s** (**+11.2%** vs v1.1.0), structured tables to **88.9 tok/s** (**+4.2%**), and JSON arrays to **78.1 tok/s** (**+4.2%**, **2.5× AR**) with **0/512** greedy token differences against `--no-draft` AR.
-- **Full-block deterministic (`--verify-rows all`):** Verifies all 8 rows every step for peak structured throughput (**124.7 tok/s** on tables, **51.0 tok/s** on dense technical specs) and repeatable greedy outputs (**0/512** diffs vs AR and Stock 1.9.3).
-- **DFlash-2 vs Qwen4 native MTP:** Splash intentionally excludes Qwen4's 1-token native MTP head and drafts with **`incoai/Qwen4-35B-A3B-DFlash2`**, proposing up to **7 tokens per parallel forward pass** — delivering **2.5×–4.0×** over AR on structured workloads where 1-token MTP stalls on 16 GB SSD-streamed weights (`0.96×` on llama.cpp).
+- **Adaptive prose & code (`--verify-rows auto`):** Lifts code decode to **54.0 tok/s** (**+4.5%** vs v1.2.0), structured tables to **102.7 tok/s** (**+6.6%**), JSON arrays to **76.8 tok/s** (**+3.1%**), and technical prose up to **50.1 tok/s** peak (**43.1** median) while cutting SSD expert misses across every workload (**-1.6% to -9.3%**).
+- **Full-block deterministic (`--verify-rows all`):** Repeatable greedy outputs (**0/2,560** diffs vs v1.2.0 and Upstream Splash 1.9.3) reaching **105.0 tok/s** on structured tables (**+4.2%**, **-10.0%** SSD misses), **77.9 tok/s** JSON (**83.6** at 4K/8G, **+10.0%** vs Upstream), **53.2 tok/s** code (**+2.1%**, **+10.7%** vs Upstream), and **44.3 tok/s** at 100K context (**+1.6%**, **-3.7%** misses).
+- **DFlash-2 vs Qwen4 native MTP:** Splash drafts with **`incoai/Qwen4-35B-A3B-DFlash2`** (up to **7 tokens** per parallel forward pass, **1.99 ms** overlapped on M4), avoiding 1-token MTP stalls on 16 GB SSD-streamed weights (`0.96×` on llama.cpp).
 
 ---
 
 ## Benchmarks
 
-### This Engine (`v1.2.0`) vs `v1.1.0` vs Upstream Splash 1.9.3 (Apple M4 16 GB, 10 GiB Budget, 6-Run Median)
+### Interleaved ABBA: This Engine (`v1.3.0`) vs `v1.2.0` vs Upstream Splash 1.9.3 (Apple M4 16 GB, 10 GiB, 102,400 Context)
 
-| Task | This Engine (v1.2.0) | v1.1.0 | Upstream Splash 1.9.3 |
+| Task | This Engine (v1.3.0) | v1.2.0 | Upstream Splash 1.9.3 |
 | :--- | ---: | ---: | ---: |
-| Prompt 100K (cooled) | **508.1 tok/s** | 507.9 tok/s | 477.8 tok/s |
-| Prompt Short (512) | **429.4 tok/s** | 426.4 tok/s | 414.6 tok/s |
-| Decode (1 user, short) | **61.8 tok/s** | 58.2 tok/s | 51.9 tok/s |
-| Decode Warm (1 user) | **62.4 tok/s** | 60.0 tok/s | 51.9 tok/s |
-| Decode 100K Context | **33.4 tok/s** | 33.7 tok/s | 30.0 tok/s |
-| Adaptive Spec (`DF2 auto`, prose) | **46.7 tok/s** | 42.0 tok/s | — |
-| Adaptive Table (`DF2 auto`, 0 diffs) | **88.9 tok/s** | 85.3 tok/s | — |
-| Structured Table (`DF2 all`, 0 diffs) | **124.7 tok/s** | 122.6 tok/s | — |
-| JSON Array (`DF2 auto`, 8G, 0 diffs) | **78.1 tok/s** | 75.0 tok/s | — |
-| Cold Boot to Ready | **3.36 s** | 3.36 s | 4.61 s |
-| Swap Delta / Thermal | **0.0 MiB · Nominal** | 0.0 MiB · Nominal | 0.0 MiB · Nominal |
+| Prompt 100K (95.9K, cooled ABBA) | **501.1 tok/s** | 496.1 tok/s | 477.8 tok/s |
+| Prompt 16K (15.4K, ABBA) | **520.7 tok/s** | 523.0 tok/s | — |
+| Structured Table (`DF2 all`, 0 diffs) | **105.0 tok/s** | 100.7 tok/s | 97.5 tok/s |
+| Structured Table (`DF2 auto`) | **102.7 tok/s** | 96.3 tok/s | 96.4 tok/s |
+| JSON Array (`DF2 all`, 0 diffs) | **77.9 tok/s** | 77.9 tok/s | 73.2 tok/s |
+| JSON Array (`DF2 auto`) | **76.8 tok/s** | 74.5 tok/s | 73.3 tok/s |
+| Code (`DF2 auto`) | **54.0 tok/s** | 51.6 tok/s | 53.2 tok/s |
+| Code (`DF2 all`, 0 diffs) | **53.2 tok/s** | 52.1 tok/s | 48.1 tok/s |
+| Technical Prose (`DF2 all`, 0 diffs) | **39.3 tok/s** | 38.6 tok/s | 36.4 tok/s |
+| Decode 100K Context (`DF2 all`, needle) | **44.3 tok/s** | 43.6 tok/s | — |
+| Decode 16K Context (`DF2 all`, needle) | **40.3 tok/s** | 39.7 tok/s | — |
+| Ready Boot (`serve-native` 100K, 10G) | **2.86 s** | 2.98 s | 3.61 s |
+| Expert Floor / Balanced Live Slots | **5,298 / 5,452–5,834** | 5,106 / 5,254–5,702 | 5,106 / 5,254–5,702 |
+| Swap Delta / Vision | **0.0 MiB · 2/2 PASS** | 0.0 MiB · 2/2 PASS | 0.0 MiB · 2/2 PASS |
 
-<sub>*6 independent 5-repeat live runs (30 repeats total, including 4 runs with 240 s thermal cooldown) on exact release build (`splash` `8663c564fe…`, `splash.metallib` `465b1e1a0e…`): short decode hits **+19.1%** vs Stock (**+6.1%** vs v1.1.0, peaking at **67.3 tok/s** client / **68.2** server), 100K prefill peaks at **510.2 tok/s** (**507.4** all-6 median, **508.1** cooled median), 100K decode hits a new **34.7 tok/s** client / **35.1 tok/s** server peak (**+15.7%** vs Stock) with faster per-batch latency (**64.4** vs **65.9 ms/batch**), standalone 8 GiB `--no-draft` AR runs at **30.9 tok/s**, and single-lane concurrency (`C1`) is enforced by the MemoryGovernor at 10 GiB on 16 GB UMA. All parity runs pass **0/512** diffs (`AR == DFlash-2 all == DFlash-2 auto == Stock 1.9.3`).*</sub>
+<sub>*Measured on exact release binary (`splash` `5fc948167f31…`, `splash.metallib` `465b1e1a0e…`) via interleaved `A-B-B-A` against `v1.2.0` (`8663c564fe…`) and Upstream Splash 1.9.3 on the same Mac mini M4 16 GB (`120 GB/s`), `--max-context 102400 --max-memory 10G --kv-format nvfp4 --state-format bf16 --expert-file-cache off --ple-file-cache off`. Every single workload reduced SSD expert misses (**-1.6% to -10.0%**), 100K peak Metal allocation dropped **-45 MiB** (**8,914** vs **8,959 MiB**), and `Weights loaded` dropped to **1.24–1.26 s** (vs **1.36–1.44 s**).*</sub>
 
 ### Same-Silicon Community Comparison (Apple M4 16 GB · 120 GB/s Only)
 
 | Stack (Apple M4 16 GB) | Format | Decode | Prefill & Swap |
 | :--- | :--- | ---: | :--- |
-| **This Engine (v1.2.0)** | UD-IQ2_XXS · DF2 · Vision | **61.8–124.7 tok/s** | **508.1** (100K) · **0.0 MiB** swap |
-| Upstream Splash 1.9.3 (same Mac) | UD-IQ2_XXS · DF2 · Vision | 51.9 tok/s | 477.8 (100K) · 0.0 MiB swap |
+| **This Engine (v1.3.0)** | UD-IQ2_XXS · DF2 · Vision | **44.3–105.0 tok/s** | **501.1** (100K) · **0.0 MiB** swap |
+| Upstream Splash 1.9.3 (same Mac) | UD-IQ2_XXS · DF2 · Vision | 36.4–97.5 tok/s | 477.8 (100K) · 0.0 MiB swap |
 | Upstream Splash ([docs](https://github.com/incoai/splash/blob/main/docs/performance.md#smaller-ggufs-on-16-gb-macs)) | UD-Q2_K_XL · DF2 · Vision | 31–42 tok/s | ~503 (3.4K) · 29–39% experts |
 | llama.cpp b13007 ([report](https://blog.gethin.online/en/qwen4-35b-a3b-on-16gb-mac-mini/)) | UD-IQ2_XXS Metal | ~30.0 tok/s | 264 (14K) · **11.8 GB** swap |
 | llama.cpp b13132 ([report](https://blog.gethin.online/en/qwen4-35b-a3b-on-16gb-mac-mini/)) | UD-IQ2_XXS Metal | 25.0–25.5 tok/s | 267–286 · **3.0–3.8 GB** swap |
@@ -72,11 +76,11 @@ Splash ships with **`--verify-rows auto`** enabled by default: its online `Verif
 
 ## Key Optimizations
 
-- **Apple9 Half-Group `simdgroup_matrix` MoE Decode & Single-Stage Prefill (`moe_gguf.metal`, `moe_gguf_expert_tile.h`, `moe_fragments.metal`):** Replaces 8-row MPP `matmul2d` GGUF MoE decode tiles with a `4 KiB` threadgroup half-group `simdgroup_matrix` path (`dequant16`, removing partial-tile TG stalls for **-3.3% to -7.2%** pooled decode kernel time) and introduces single-stage `6 KiB` gate/up + shared codebook table (`9 KiB` down) Apple9 MoE prefill fragments (**-3.1%** at 64–128 rows, **81%** M4 BF16 peak at 2048 rows).
-- **Non-Blocking Retiring SSD Read-Ahead Ring & LBA-Sorted Demand Loads (`ExpertStore.cpp`, `SsdReaders.hpp`):** Defers cancelled decode read-ahead teardown to an asynchronous retiring ring (`sweepRetiring()` + `SsdReaders::Batch::finished()`) so `HostStepRunner` never stalls on halting SSD `pread()`s, sorts multi-expert demand reads in ascending LBA order for sequential NVMe sweeps, and combines with 1→4 AIMD multi-guess staging retention, 4 KiB APFS `F_NOCACHE` alignment, and router-margin bias ranking (**2.06×** prefetched hits, **0 extra RAM**).
-- **Lock-Free Host-Step Watchdog & 12 ms Decode Spin (`MetalBackend.mm`):** Replaces ~25K per-run `gateMutex` locks on `HostStepRunner` watchdog progress with acquire/release atomics, defers `steps.ran()` timing past GPU release, and extends `kHostStepSpin` to `12 ms` to cover long-context inter-layer gaps without IPC sleep — cutting total decode wall time to **17.6–17.8 s** and peak host pickup spikes by **2.5×** while holding **3.36 s** cold boot (**-27.1%** vs Stock).
-- **Apple9 Prefill Roofline, Sparse NVFP4 Attention & Zero-ULP Decode Kernels:** Pairs optimal Apple9 whole/short row-group selection (`KernelSelection.cpp`), `KV_BLOCK_2` own-blocks sparse prefill above 8K tokens (`sparse_row_attention.metal`), `<= 16 KiB` sharded `block_indexer` + 32× bin-0 `radix_select`, fused 0-ULP HyperConnection Table16 norm (eliminating 81 dispatches/step), ping-pong Q8_0 decode linear, and C1 SIMD sampling while preserving Apple10 M5 `gdn_sg16` and Neural Accelerator paths.
-- **Zero-Swap UMA Ceiling & Configurable `EXACT_512` Parity Harness (`RuntimeResources.hpp`, `exact_512.py`):** Honors explicit `--max-memory` overrides above the safe 8/10 GiB low-RAM UMA default, exposes `--max-memory` (default `8G`, e.g. `10G` for 100K runs) in `dev/benchmarks/exact_512.py`, and verifies **0/512** bit-exact parity against `--no-draft` AR with active vision.
+- **94.9 MiB Metal Scratch Reclamation → +192 Permanent Expert Slots (`Qwen4Steps.cpp`, `RuntimeArenas.hpp`, `RuntimeResources.mm`):** Bounds QSA indexer scratch (`qsaMask` and decode `qsaScores`) to the served context cap (`scratchContextTokens()`, **-62.9 MiB**) and aliases disjoint PLE `gate` / `pleConvolution` streams in-place across `ngram_embedding_gate`'s threadgroup barriers (`4× → 3×` stream slab, **-32.0 MiB**), shrinking `shared_prefill` (**691.3 → 611.2 MiB**) and `shared_decode` (**42.3 → 27.4 MiB**) without reducing context, lanes, chunks, or vision.
+- **Loan-Balanced Elastic `ExpertStore` Growth & Round-Bound Hardening (`ExpertStore.cpp`):** Tracks `aboveOwnFloor()` (counting vision-loan chunks) in `growingSize()` so multi-size expert stores grow the least-resident size class first instead of stranding large-expert layers behind `2×` admission checks (**+198** balanced live slots under load, **-2.6% to -10.0%** SSD misses across 9/9 workloads), plus worst-case streaming round bounds in `commandLoads()`.
+- **Pipelined GGUF Startup & Ascending-LBA PLE Prefetch (`GgufPreparation.cpp`, `SparseRowStore.cpp`):** Overlaps GGUF disk reads with Metal staging via `GgufLoadSession` (**-105 to -205 ms** weight load, **2.86 s** ready boot, **-20.9%** vs Upstream, **0 MiB** post-boot RSS delta) and sorts 256-row streamed-PLE prefetch windows in ascending file-offset order for sequential NVMe sweeps.
+- **Zero-Allocation Suffix-Copy Look-Ahead (`LookupProposals.cpp`, `Runtime.cpp`):** Evaluates next-cycle draft necessity directly via `needsCopyDraft()` / `needsNextDraft()` without constructing temporary `std::vector<float>` probability curves (verified bit-identical across 11,264 test combinations).
+- **Apple9 Metal 4 MoE & Attention Stack (`moe_gguf.metal`, `sparse_row_attention.metal`, `MetalBackend.mm`):** Retains half-group `simdgroup_matrix` MoE decode tiles, single-stage `6 KiB` prefill fragments, NVFP4 `KV_BLOCK_2` sparse prefill, fused 0-ULP HyperConnection Table16 norm, retiring async SSD read-ahead ring, and lock-free `HostStepRunner` watchdog with 12 ms decode spin.
 
 ---
 
@@ -94,7 +98,7 @@ make build/splash build/splash.metallib
   --kv-format nvfp4 --state-format bf16 \
   --max-concurrent-requests 1 --port 8080
 
-# 3. Verify 0-draft AR (--no-draft) vs adaptive DFlash-2 EXACT_512 parity (default 8G, override via --max-memory)
+# 3. Verify 0-draft AR (--no-draft) vs adaptive DFlash-2 parity (default 8G, override via --max-memory)
 python3 -m dev.benchmarks.exact_512 /path/to/prepared-qwen4-model --binary build/splash --max-memory 8G
 ```
 

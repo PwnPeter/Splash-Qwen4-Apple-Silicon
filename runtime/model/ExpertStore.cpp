@@ -296,6 +296,10 @@ struct ExpertStore::Impl {
     [[nodiscard]] uint32_t aboveFloor(uint32_t live) const noexcept {
       return chunkLayout.first(live) - chunkLayout.first(chunkLayout.floorChunks);
     }
+    [[nodiscard]] uint32_t aboveOwnFloor() const noexcept { return aboveOwnFloor(chunks.liveChunks()); }
+    [[nodiscard]] uint32_t aboveOwnFloor(uint32_t live) const noexcept {
+      return chunkLayout.first(live) - chunkLayout.first(chunkLayout.floorChunks - chunkLayout.loanChunks);
+    }
     // A size that only the loan makes whole streams once that ends.
     [[nodiscard]] bool wholeFloor(uint32_t experts) const noexcept {
       const ExpertChunkLayout own = chunkLayout.withoutLoan();
@@ -1184,7 +1188,7 @@ uint32_t ExpertStore::Impl::growingSize() const noexcept {
     // More than its chunks while a loan ends, which the sizes give back in turn.
     if (size.chunks.liveChunks() >= size.chunkLayout.chunks) continue;
     if (chosen == kNoSlot ||
-        uint64_t{size.aboveFloor()} * sizes[chosen].slots < uint64_t{sizes[chosen].aboveFloor()} * size.slots)
+        uint64_t{size.aboveOwnFloor()} * sizes[chosen].slots < uint64_t{sizes[chosen].aboveOwnFloor()} * size.slots)
       chosen = index;
   }
   return chosen;
@@ -1634,10 +1638,12 @@ ExpertStore::~ExpertStore() = default;
 uint32_t ExpertStore::cycleRows() noexcept { return kCycleRows; }
 
 uint32_t ExpertStore::commandLoads() const noexcept {
-  // A buffer a round and one beside the first (addLoad), and 32 for the command's other steps. Only a layer that routes
-  // ahead of its mixer has more beside its load, and no prompt of such a model leads.
-  return (metal::MetalBackend::kMaximumCommandBuffers - 32) /
-         (impl_->rounds(impl_->sizes.front(), SPLASH_PREFILL_TOKEN_BUDGET) + 1);
+  // A buffer a round and one beside the first (addLoad), and 32 for the command's other steps. Take the worst-case
+  // streaming size so mixed-quant models never exceed MetalBackend::kMaximumCommandBuffers.
+  uint32_t mostRounds = impl_->rounds(impl_->sizes.front(), SPLASH_PREFILL_TOKEN_BUDGET);
+  for (const Impl::Size &size : impl_->sizes)
+    if (size.streams) mostRounds = std::max(mostRounds, impl_->rounds(size, SPLASH_PREFILL_TOKEN_BUDGET));
+  return (metal::MetalBackend::kMaximumCommandBuffers - 32) / (mostRounds + 1);
 }
 
 void ExpertStore::bind(uint32_t block, ops::BlockMoeWeights &weights) {

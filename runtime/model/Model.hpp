@@ -695,6 +695,8 @@ struct ModelMemoryPlan final {
   uint64_t shardedSelectionBytes = 0;
   // The most context the arenas serve without that scratch.
   uint32_t contextCapTokens = std::numeric_limits<uint32_t>::max();
+  // Served context cap used to size QSA scratch buffers (0 = full model window).
+  uint32_t scratchContextTokens = 0;
   // Whether a group's chunks run their experts in pairs, and the prefill scratch for it; zero where none can.
   bool joinsExperts = false;
   uint64_t joinedExpertBytes = 0;

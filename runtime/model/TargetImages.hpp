@@ -33,6 +33,24 @@ public:
   TargetImages(const TargetImages &) = delete;
   TargetImages &operator=(const TargetImages &) = delete;
 
+  // Activates cross-image CPU/GPU repack pipelining across a full target load and releases all staging buffers on exit.
+  class LoadScope final {
+  public:
+    explicit LoadScope(TargetImages &target) : target_(target) {
+      target_.loadSession_ = std::make_shared<GgufLoadSession>(target_.backend_);
+    }
+    ~LoadScope() { target_.loadSession_.reset(); }
+    LoadScope(const LoadScope &) = delete;
+    LoadScope &operator=(const LoadScope &) = delete;
+
+    void finish() const {
+      if (std::shared_ptr<GgufLoadSession> session = std::move(target_.loadSession_)) session->flush();
+    }
+
+  private:
+    TargetImages &target_;
+  };
+
   // Opens the head in split planes where the device has the matrix tile, which ranks it (ops::Linear::addRankedHead).
   void splitHead() {
     if (ops::KernelCalibration::of(backend_.capabilities()).matmulLanes == ops::MatmulLanes::Quads)
@@ -87,13 +105,14 @@ private:
   [[nodiscard]] WeightFile open(size_t index) {
     if (index >= images_->size()) throw WeightStoreError("the target has no table");
     if ((*images_)[index].streamedRows) throw WeightStoreError("the target's table streams");
-    return loadImage(backend_, weightImages_, "target/", {images_, &(*images_)[index]}, checkUnchanged_);
+    return loadImage(backend_, weightImages_, "target/", {images_, &(*images_)[index]}, checkUnchanged_, loadSession_);
   }
 
   metal::MetalBackend &backend_;
   WeightImages &weightImages_;
   std::shared_ptr<std::vector<gguf::Image>> images_;
   std::function<void()> checkUnchanged_;
+  std::shared_ptr<GgufLoadSession> loadSession_;
   uint32_t layers_ = 0;
   SparseRowStoreOptions table_;
   ExpertStoreOptions experts_;

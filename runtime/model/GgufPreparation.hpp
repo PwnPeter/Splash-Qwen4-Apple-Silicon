@@ -33,9 +33,39 @@ void pipelineChunks(size_t count, Stage &&stage, Submit &&submit) {
 
 void writeGgufImage(metal::MetalBackend &backend, const metal::MetalBuffer &image, const gguf::Image &plan);
 
+// Reuses two ping-pong Metal staging buffers across consecutive weight images during model load so CPU reads of image
+// i + 1 overlap with the GPU repack of image i. Calling flush() waits for the last GPU command, runs its deferred
+// verification checks, and releases all staging buffers so zero bytes stay allocated after load.
+class GgufLoadSession final {
+public:
+  explicit GgufLoadSession(metal::MetalBackend &backend) noexcept : backend_(backend) {}
+  ~GgufLoadSession();
+  GgufLoadSession(const GgufLoadSession &) = delete;
+  GgufLoadSession &operator=(const GgufLoadSession &) = delete;
+
+  void writeImage(const metal::MetalBuffer &image, const gguf::Image &plan, std::function<void()> afterWrite = {});
+  void flush();
+
+private:
+  void finishPending();
+  void ensureStaging(unsigned slot, uint64_t bytes);
+  void ensureRowIds(uint64_t count);
+
+  metal::MetalBackend &backend_;
+  std::array<metal::MetalBuffer, 2> staging_;
+  std::array<uint64_t, 2> stagingBytes_{};
+  metal::MetalBuffer rowIds_;
+  uint64_t rowIdsCount_ = 0;
+  unsigned nextSlot_ = 0;
+  std::optional<metal::CommandTicket> pending_;
+  std::function<void()> pendingAfter_;
+  metal::MetalBuffer pendingImage_;
+};
+
 // Loads `plan` into `images` as component `prefix` + its name; `checkUnchanged` then finds its sources unwritten since.
 [[nodiscard]] WeightFile loadImage(metal::MetalBackend &backend, WeightImages &images, std::string_view prefix,
-                                   std::shared_ptr<const gguf::Image> plan, std::function<void()> checkUnchanged);
+                                   std::shared_ptr<const gguf::Image> plan, std::function<void()> checkUnchanged,
+                                   std::weak_ptr<GgufLoadSession> session = {});
 // The record loadImage gives `plan`, for an image whose rows stream instead.
 [[nodiscard]] WeightFileRecord imageRecord(const WeightImages &images, std::string_view prefix,
                                            const gguf::Image &plan);

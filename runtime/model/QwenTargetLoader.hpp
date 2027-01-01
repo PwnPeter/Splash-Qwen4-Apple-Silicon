@@ -176,11 +176,19 @@ loadQwenTarget(metal::MetalBackend &backend, const Layout &layout, const QwenTar
   const MoeExperts experts =
       layout.ffnKind == QwenFfnKind::SparseMoe ? openMoeExperts(backend, files, layout) : MoeExperts{};
   Weights weights = [&] {
-    if (const auto *gguf = std::get_if<std::reference_wrapper<GgufTargetLoader>>(&files))
-      return read(gguf->get(), BlockTargetFormat{.rmsEpsilon = layout.rmsEpsilon}, experts);
+    if (const auto *gguf = std::get_if<std::reference_wrapper<GgufTargetLoader>>(&files)) {
+      const TargetImages::LoadScope scope(gguf->get());
+      Weights loaded = read(gguf->get(), BlockTargetFormat{.rmsEpsilon = layout.rmsEpsilon}, experts);
+      scope.finish();
+      return loaded;
+    }
     SafetensorsTargetLoader &safetensors = std::get<std::reference_wrapper<SafetensorsTargetLoader>>(files).get();
-    return read(safetensors,
-                BlockTargetFormat{safetensors.float32Norms(), ops::GdnHeadOrder::Grouped, layout.rmsEpsilon}, experts);
+    const TargetImages::LoadScope scope(safetensors);
+    Weights loaded = read(safetensors,
+                          BlockTargetFormat{safetensors.float32Norms(), ops::GdnHeadOrder::Grouped, layout.rmsEpsilon},
+                          experts);
+    scope.finish();
+    return loaded;
   }();
   weights.experts = experts.store;
   weights.manifestFingerprintSha256 = weightManifestFingerprint(weights.files);

@@ -358,6 +358,13 @@ void SparseRowStore::prefetch(std::span<const uint32_t> ids, bool idle) {
     wanted->push_back(id);
   }
   if (wanted->empty()) return;
+  // Sort rows in bounded LBA windows so SSD reads sweep forward sequentially while keeping early rows prompt.
+  constexpr size_t kPrefetchLbaWindow = 256;
+  for (size_t at = 0; at < wanted->size(); at += kPrefetchLbaWindow) {
+    const size_t end = std::min(at + kPrefetchLbaWindow, wanted->size());
+    std::sort(wanted->begin() + static_cast<std::ptrdiff_t>(at),
+              wanted->begin() + static_cast<std::ptrdiff_t>(end));
+  }
   s.prefetching.push_back(s.options.readers->start(
       wanted->size(), [&s, wanted](size_t index) { s.readAhead(*wanted, index); },
       std::max(1u, s.options.readers->readers()),

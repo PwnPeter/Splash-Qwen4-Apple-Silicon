@@ -9,7 +9,13 @@ All custom Apple Silicon Metal 4 kernel and runtime optimizations for
 Qwen4 35B A3B (Apple9 M4 & Apple10 M5) — including the explicit --max-memory
 UMA ceiling override and safe 8/10 GiB low-RAM auto-default, real 0-draft
 autoregressive witness (--no-draft / --verify-rows one) and standalone
-EXACT_512 parity harness with configurable --max-memory budget, Apple9 mixed
+EXACT_512 parity harness with configurable --max-memory budget, served-context-
+bounded QSA scratch and in-place disjoint PLE gate/convolution stream aliasing
+reclaiming 94.9 MiB of Metal scratch into permanent ExpertStore UMA slots,
+loan-balanced ExpertStore elastic chunk growth (aboveOwnFloor) and worst-case
+commandLoads streaming round bounds, pipelined GgufLoadSession startup overlap,
+256-row ascending-LBA SparseRowStore prefetch sorting, zero-allocation
+LookupAcceptance::needsCopyDraft suffix-copy look-ahead, Apple9 mixed
 whole/short prefill row-group selection, Apple9 half-group simdgroup_matrix
 8-row GGUF MoE decode tiles with dequant16, single-stage 6 KiB gate/up and
 shared codebook table Apple9 MoE prefill fragments, NVFP4 own-blocks sparse
@@ -26,10 +32,9 @@ per-expert bias tracking, lock-free host-step watchdog progress with post-
 release timing and 12 ms decode spin, zero-allocation encoder scratch and
 resource-table caching, 4 MiB buffered GGUF header parsing, 32 MiB batched
 GGUF GPU staging, parallel WeightImages zero-fill, 64-token cycling streamed-
-PLE warmup, single-mutex batch-retired SparseRowStore PLE hints with ascending
-LBA sort, bounded SsdReaders pool wakeups, MemoryGovernor soft-warning
-hardening, benchmarks, visual assets, and documentation — are Copyright (c)
-2026 PwnPeter.
+PLE warmup, single-mutex batch-retired SparseRowStore PLE hints, bounded
+SsdReaders pool wakeups, MemoryGovernor soft-warning hardening, benchmarks,
+visual assets, and documentation — are Copyright (c) 2026 PwnPeter.
 
 Any redistribution, fork, or derivative work MUST preserve the Apache-2.0
 LICENSE and this NOTICE file crediting both PwnPeter and upstream

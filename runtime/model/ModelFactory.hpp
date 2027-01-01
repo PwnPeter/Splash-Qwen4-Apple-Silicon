@@ -136,6 +136,8 @@ struct RuntimeContext final {
   bool shardedSelection = true;
   // Whether a group's chunks run their experts in pairs.
   bool joinsExperts = false;
+  // Served context cap for QSA scratch sizing (0 = full window).
+  uint32_t scratchContextTokens = 0;
   // For the deferred weights, which the memory budget counts from the start; empty takes the state storage's.
   metal::AllocationAdmission admitDeferred{};
 };
@@ -182,14 +184,16 @@ struct StreamedParts final {
 plannedRuntimeMemory(const LoadedModel &model,
                      const ops::ExecutionPlans &operators,
                      kv::Format kvFormat, ops::GdnStateFormat stateFormat, StreamedParts parts,
-                     uint32_t lanes = ExecutionLimits::defaultLanes, bool shardedSelection = true);
+                     uint32_t lanes = ExecutionLimits::defaultLanes, bool shardedSelection = true,
+                     uint32_t scratchContextTokens = 0);
 // The same before the model loads, from the geometry of its plannedTarget.
 [[nodiscard]] ModelMemoryPlan plannedRuntimeMemory(const ModelDescriptor &descriptor,
                                                    const QwenTargetGeometry &target,
                                                    const ops::ExecutionPlans &operators, kv::Format kvFormat,
                                                    ops::GdnStateFormat stateFormat, StreamedParts parts,
                                                    uint32_t lanes = ExecutionLimits::defaultLanes,
-                                                   bool shardedSelection = true);
+                                                   bool shardedSelection = true,
+                                                   uint32_t scratchContextTokens = 0);
 [[nodiscard]] std::unique_ptr<RuntimeModel>
 createRuntime(RuntimeContext context);
 

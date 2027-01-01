@@ -99,6 +99,8 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
   [[nodiscard]] bool joinsExperts() const noexcept { return expertRows > ExecutionLimits::prefillTokenBudget; }
   // Whether a history may reach sharded block selection, for which a decode step's scratch holds the passes.
   bool shardedSelection = true;
+  // Served context cap (0 = full native/YaRN window), bounding QSA per-block scratch without shrinking capacity.
+  uint32_t servedContextCap = 0;
   ops::FloatOutput hyperStreamElement = ops::FloatOutput::Float32;
   [[nodiscard]] constexpr uint64_t streamRowBytes() const noexcept {
     return streamWidth() * ops::elementBytes(hyperStreamElement);
@@ -140,6 +142,11 @@ struct QwenTargetGeometry final : QwenTargetDimensions {
 
   // The window served with the RoPE scaling, which everything sized by the context follows.
   [[nodiscard]] uint32_t contextTokens() const noexcept { return servedContextTokens(ropeScaling); }
+  // Effective maximum context tokens the runtime scratch must cover (capped by --max-context when set).
+  [[nodiscard]] uint32_t scratchContextTokens() const noexcept {
+    const uint32_t full = contextTokens();
+    return servedContextCap ? std::min(full, std::max(servedContextCap, ExecutionLimits::prefillTokenBudget)) : full;
+  }
   [[nodiscard]] constexpr uint32_t capturedHiddenSize() const noexcept {
     return hiddenSize * captureLayerCount;
   }
