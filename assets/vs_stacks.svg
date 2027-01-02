@@ -1,60 +1,63 @@
-<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="500" viewBox="0 0 880 500">
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="534" viewBox="0 0 880 534">
   <title>Single-User Decode on Apple M4 16 GB (120 GB/s Only)</title>
-  <desc>Measured single-user decode tok/s for Qwen4-35B-A3B on base Apple M4 16 GB (120 GB/s) only, 10 GiB budget, 102,400 context, active vision, 0.0 MiB swap delta. This Engine Table (DF2 all) 125.7; This Engine Table (DF2 auto) 122.9; Upstream Splash 1.9.3 Table (DF2 all) 97.5; This Engine JSON (DF2 all) 92.0; This Engine Math (DF2 all) 80.9; This Engine Code (DF2 auto) 65.8; This Engine Prose (DF2 auto) 50.3; Upstream Splash 1.9.3 Code (DF2 all) 48.1; This Engine 100K Context (DF2 all) 39.6; llama.cpp b13007 (11.8 GB swap) 30.0.</desc>
-  <rect x="0.5" y="0.5" width="879" height="499" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-  <!-- Scale: x=296 is 0 tok/s, 140 tok/s = 322 px (2.30 px per tok/s), ticks at 0, 35, 70, 105, 140 -->
-  <path d="M295.5 112V452M376.0 112V452M456.5 112V452M537.0 112V452M617.5 112V452" fill="none" stroke="#21262d" stroke-width="1"/>
+  <desc>Measured single-user decode tok/s for Qwen4-35B-A3B on base Apple M4 16 GB (120 GB/s) only, 10 GiB budget, 102,400 context, active vision, 0.0 MiB swap delta. This Engine Edit-Copy 32r (peak) 153.0 (133.9 avg); This Engine JSON (DF2 all) 94.3; Upstream Splash 1.9.3 Edit-Copy 90.1; This Engine Rename 32r (DF2 auto) 89.6; This Engine Math (DF2 all) 86.5; This Engine Table (DF2 all) 72.3; This Engine Code (DF2 all) 68.2; Upstream Splash 1.9.3 Rename 60.6; This Engine Prose (DF2 auto) 44.9; This Engine 100K Context (needle) 44.3; Upstream Splash 1.9.3 Code (auto) 41.7; llama.cpp b13007 (11.8 GB swap) 30.0.</desc>
+  <rect x="0.5" y="0.5" width="879" height="533" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <!-- Scale: x=296 is 0 tok/s, 160 tok/s = 320 px (2.00 px per tok/s), ticks at 0, 40, 80, 120, 160 -->
+  <path d="M295.5 112V486M375.5 112V486M455.5 112V486M535.5 112V486M615.5 112V486" fill="none" stroke="#21262d" stroke-width="1"/>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
     <text x="28" y="36" font-size="15.5" font-weight="600" fill="#f0f6fc">Single-User Decode on Apple M4 16 GB (120 GB/s)</text>
-    <text x="28" y="56" font-size="12" fill="#8b949e">Base Apple M4 16 GB silicon only (10 GiB &#183; 100K ctx &#183; Vision &#183; 0 swap) &#8212; M4 Pro &amp; M4 Max excluded</text>
+    <text x="28" y="56" font-size="12" fill="#8b949e">Base Apple M4 16 GB silicon only (10 GiB &#183; 100K ctx &#183; Vision &#183; 0.0 MiB swap) &#8212; M4 Pro &amp; M4 Max excluded</text>
     <g font-size="11.5" fill="#8b949e">
       <rect x="28" y="74" width="10" height="10" rx="2" fill="#3fb950"/>
-      <text x="43" y="83">This Engine (DFlash-2)</text>
-      <rect x="192" y="74" width="10" height="10" rx="2" fill="#58a6ff"/>
-      <text x="207" y="83">This Engine (Prose / 100K)</text>
-      <rect x="378" y="74" width="10" height="10" rx="2" fill="#6e7681"/>
-      <text x="393" y="83">Upstream Splash 1.9.3 / Other M4</text>
+      <text x="43" y="83">This Engine (DFlash-2 + 32-Row CopySuffix)</text>
+      <rect x="304" y="74" width="10" height="10" rx="2" fill="#58a6ff"/>
+      <text x="319" y="83">This Engine (Prose / 100K Context)</text>
+      <rect x="526" y="74" width="10" height="10" rx="2" fill="#6e7681"/>
+      <text x="541" y="83">Upstream Splash 1.9.3 / Other M4</text>
     </g>
-    <g font-size="12.5" text-anchor="end">
-      <text x="282" y="134.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Table (DF2 all)</text>
-      <text x="282" y="168.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Table (DF2 auto)</text>
-      <text x="282" y="202.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; Table</text>
-      <text x="282" y="236.5" fill="#f0f6fc" font-weight="500">This Engine &#183; JSON (DF2 all)</text>
+    <g font-size="12.2" text-anchor="end">
+      <text x="282" y="134.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Edit 32r (peak)</text>
+      <text x="282" y="168.5" fill="#f0f6fc" font-weight="500">This Engine &#183; JSON (DF2 all)</text>
+      <text x="282" y="202.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; Edit-Copy</text>
+      <text x="282" y="236.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Rename 32r (auto)</text>
       <text x="282" y="270.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Math (DF2 all)</text>
-      <text x="282" y="304.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Code (DF2 auto)</text>
-      <text x="282" y="338.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Prose (DF2 auto)</text>
-      <text x="282" y="372.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; Code</text>
-      <text x="282" y="406.5" fill="#f0f6fc" font-weight="500">This Engine &#183; 100K Context</text>
-      <text x="282" y="440.5" fill="#8b949e">llama.cpp b13007 &#183; 11.8 GB swap</text>
+      <text x="282" y="304.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Table (DF2 all)</text>
+      <text x="282" y="338.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Code (DF2 all)</text>
+      <text x="282" y="372.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; Rename</text>
+      <text x="282" y="406.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Prose (DF2 auto)</text>
+      <text x="282" y="440.5" fill="#f0f6fc" font-weight="500">This Engine &#183; 100K Context</text>
+      <text x="282" y="474.5" fill="#8b949e">llama.cpp b13007 &#183; 11.8 GB swap</text>
     </g>
-    <rect x="296" y="120" width="289.1" height="20" rx="4" fill="#3fb950"/>
-    <rect x="296" y="154" width="282.7" height="20" rx="4" fill="#3fb950"/>
-    <rect x="296" y="188" width="224.3" height="20" rx="4" fill="#6e7681"/>
-    <rect x="296" y="222" width="211.6" height="20" rx="4" fill="#3fb950"/>
-    <rect x="296" y="256" width="186.1" height="20" rx="4" fill="#3fb950"/>
-    <rect x="296" y="290" width="151.3" height="20" rx="4" fill="#3fb950"/>
-    <rect x="296" y="324" width="115.7" height="20" rx="4" fill="#58a6ff"/>
-    <rect x="296" y="358" width="110.6" height="20" rx="4" fill="#6e7681"/>
-    <rect x="296" y="392" width="91.1" height="20" rx="4" fill="#58a6ff"/>
-    <rect x="296" y="426" width="69.0" height="20" rx="4" fill="#6e7681"/>
-    <g font-size="12.5">
-      <text x="595.1" y="134.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">125.7 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">127.8 HTTP &#183; -4.4% misses</tspan></text>
-      <text x="588.7" y="168.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">122.9 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+1.3% vs v1.3 &#183; 0 swap</tspan></text>
-      <text x="530.3" y="202.5" fill="#c9d1d9">97.5 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">DF2 all &#183; 0 swap</tspan></text>
-      <text x="517.6" y="236.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">92.0 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">93.0 HTTP &#183; -3.2% misses</tspan></text>
-      <text x="492.1" y="270.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">80.9 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+3.5% vs v1.3 &#183; -7.5% misses</tspan></text>
-      <text x="457.3" y="304.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">65.8 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">76.3 HTTP &#183; 62.9 all</tspan></text>
-      <text x="421.7" y="338.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">50.3 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+1.8% vs v1.3 &#183; 47.6 all</tspan></text>
-      <text x="416.6" y="372.5" fill="#c9d1d9">48.1 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">DF2 all &#183; 0 swap</tspan></text>
-      <text x="397.1" y="406.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">39.6 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+3.3% vs v1.3 &#183; 40.7 16K</tspan></text>
-      <text x="375.0" y="440.5" fill="#c9d1d9">30.0 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">b13132: 25.5 (MTP 0.96&#215;)</tspan></text>
+    <rect x="296" y="120" width="306.0" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="154" width="188.6" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="188" width="180.2" height="20" rx="4" fill="#6e7681"/>
+    <rect x="296" y="222" width="179.2" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="256" width="173.0" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="290" width="144.6" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="324" width="136.4" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="358" width="121.2" height="20" rx="4" fill="#6e7681"/>
+    <rect x="296" y="392" width="89.8" height="20" rx="4" fill="#58a6ff"/>
+    <rect x="296" y="426" width="88.6" height="20" rx="4" fill="#58a6ff"/>
+    <rect x="296" y="460" width="60.0" height="20" rx="4" fill="#6e7681"/>
+    <g font-size="12">
+      <text x="612.0" y="134.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">153.0 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">25.8 t/c &#183; 133.9 avg &#183; +48.5%</tspan></text>
+      <text x="494.6" y="168.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">94.3 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">0/512 vs v1.5 &#183; 0-ULP XOR</tspan></text>
+      <text x="486.2" y="202.5" fill="#c9d1d9">90.1 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">10.1 t/c &#183; 0 swap</tspan></text>
+      <text x="485.2" y="236.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">89.6 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+47.8% vs 1.9.3 &#183; 13.5 t/c</tspan></text>
+      <text x="479.0" y="270.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">86.5 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">62.2 auto &#183; +14.7% vs 1.9.3</tspan></text>
+      <text x="450.6" y="304.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">72.3 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">55.1 auto &#183; +9.9% vs 1.9.3</tspan></text>
+      <text x="442.4" y="338.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">68.2 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">54.4 auto &#183; +30.6% vs 1.9.3</tspan></text>
+      <text x="427.2" y="372.5" fill="#c9d1d9">60.6 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">9.0 t/c &#183; 41.7 code</tspan></text>
+      <text x="395.8" y="406.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">44.9 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+4.4% vs v1.5 &#183; +9.9% vs 1.9.3</tspan></text>
+      <text x="394.6" y="440.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">44.3 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+15.2% vs v1.5 &#183; 489.2 PP</tspan></text>
+      <text x="366.0" y="474.5" fill="#c9d1d9">30.0 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">b13132: 25.5 (MTP 0.96&#215;)</tspan></text>
     </g>
     <g font-size="11" fill="#6e7681" text-anchor="middle">
-      <text x="295.5" y="472">0</text>
-      <text x="376.0" y="472">35</text>
-      <text x="456.5" y="472">70</text>
-      <text x="537.0" y="472">105</text>
-      <text x="617.5" y="472">140</text>
+      <text x="295.5" y="506">0</text>
+      <text x="375.5" y="506">40</text>
+      <text x="455.5" y="506">80</text>
+      <text x="535.5" y="506">120</text>
+      <text x="615.5" y="506">160</text>
     </g>
   </g>
 </svg>
