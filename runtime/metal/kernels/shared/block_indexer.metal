@@ -668,8 +668,8 @@ kernel void block_indexer_score_codes(
   }
 }
 
-// The grid's last threadgroup scores the blocks that the rows' own paths complete; the others score the index's
-// blocks before the anchor.
+// Grid {steps, row tiles a lane, lanes}. A tile's last threadgroup scores the blocks that the rows' own paths complete;
+// the others score the index's blocks before the anchor.
 template <uint TileRows>
 inline void indexer_score_tree_body(
     device bfloat *queries, device const bfloat *block_keys, device const SplashTreeRow *tree,
@@ -680,25 +680,27 @@ inline void indexer_score_tree_body(
   const uint batch = group.z;
   if (!indexer_lane(batch, p.lanes)) return;
   const SplashLaneRows lrows = lane_rows[batch];
-  if (!lrows.rows) return;
-  const uint rows = min(TileRows, lrows.rows), anchor = p.first_position[batch], history = anchor / kBlock;
-  if ((anchor + rows) / kBlock <= p.top_blocks) return;
+  const uint before = group.y * TileRows;
+  if (lrows.rows <= before) return;
+  const uint first = lrows.first + before, rows = min(TileRows, lrows.rows - before);
+  const uint anchor = p.first_position[batch], history = anchor / kBlock;
+  if ((anchor + before + rows) / kBlock <= p.top_blocks) return;
   const bool own = group.x + 1 == groups.x;
   const uint2 run =
       own ? uint2(0) : indexer_step_run((history + kScoreBlocks - 1) / kScoreBlocks, group.x, groups.x - 1);
   if (!own && run.x == run.y) return;
 
-  device bfloat *lane_queries = queries + ulong(lrows.first) * kHeads * kDimension;
+  device bfloat *lane_queries = queries + ulong(first) * kHeads * kDimension;
 
   if (own) {
     threadgroup bfloat *q_pad = tile.k + kScoreBlocks * kDimension;
     if (rows == 1) indexer_load_single_row_q(q_pad, lane_queries, tid);
-    constexpr ushort N_own = 16;
+    constexpr ushort N_own = kScoreBlocks;
 #pragma unroll
     for (uint chunk = tid; chunk < N_own * kScoreChunks; chunk += kScoreThreads) {
       const uint row = chunk / kScoreChunks;
       uint4 data = uint4(0);
-      if (row < rows && (anchor + tree[lrows.first + row].depth) % kBlock == kBlock - 1)
+      if (row < lrows.rows && (anchor + tree[lrows.first + row].depth) % kBlock == kBlock - 1)
         data = reinterpret_cast<device const uint4 *>(block_keys +
                                                       (ulong(lrows.first) + row) * kDimension)[chunk % kScoreChunks];
       reinterpret_cast<threadgroup uint4 *>(tile.k)[chunk] = data;
@@ -740,27 +742,27 @@ inline void indexer_score_tree_body(
         const uint col = uint(idx[0]);
         const uint mh = uint(idx[1]);
         const uint r = mh >> 2;
-        if ((mh & 3u) == 0u && col < TileRows && r >= first_valid && r < active)
-          own_scores[(q_row + r) * TileRows + col] = reduced[e];
+        if ((mh & 3u) == 0u && col < N_own && r >= first_valid && r < active)
+          own_scores[(q_row + r) * N_own + col] = reduced[e];
       }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid < rows) {
       uint depth = 0;
-      for (uint rest = tree[lrows.first + tid].ancestors; rest; rest &= rest - 1, ++depth)
+      for (uint rest = tree[first + tid].ancestors; rest; rest &= rest - 1, ++depth)
         if ((anchor + depth) % kBlock == kBlock - 1)
-          scores[ulong(lrows.first + tid) * p.score_stride + (anchor + depth) / kBlock] =
-              own_scores[tid * TileRows + ctz(rest)];
+          scores[ulong(first + tid) * p.score_stride + (anchor + depth) / kBlock] =
+              own_scores[tid * N_own + ctz(rest)];
     }
     return;
   }
 
   device const SplashKvPage *index_table = splash_lane_buffer<const SplashKvPage>(lanes, batch);
-  indexer_score_rows_loop<TileRows>(lane_queries, tile.k, index_table, p.index_offset, scores, lrows.first, rows,
+  indexer_score_rows_loop<TileRows>(lane_queries, tile.k, index_table, p.index_offset, scores, first, rows,
                                     p.score_stride, run, history, tid, sg);
 }
 
-static_assert(SPLASH_TARGET_VERIFY_ROWS <= kScoreBlocks, "the last tile holds a key for each of a lane's rows");
+static_assert(SPLASH_LONGEST_VERIFY_ROWS <= kScoreBlocks, "the last tile holds a key for each of a lane's rows");
 #define INDEXER_SCORE_TREE_KERNEL(Name, TileRows)                                                                \
   kernel void Name(device bfloat *queries [[buffer(0)]], device const bfloat *block_keys [[buffer(1)]],          \
                    device const SplashTreeRow *tree [[buffer(2)]],                                               \

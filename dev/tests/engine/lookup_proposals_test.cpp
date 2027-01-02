@@ -700,6 +700,40 @@ void renameAwareCopySuffix() {
                 std::equal(raw.begin(), raw.end(), got.begin()),
             "ordinary prose with prompt boundary matches raw lookup identically");
   }
+
+  // 14. 32-row solo streaming CopySuffix composition: 31-token rename-aware propose + proposeAfter(32, 15) parity.
+  {
+    std::vector<uint32_t> longSrc{100, 101, 102, 103, 7, 8, 104, 105, 106, 107};
+    for (uint32_t i = 0; i < 80; ++i) {
+      if (i % 10 == 4) {
+        longSrc.push_back(7);
+        longSrc.push_back(8);
+      } else {
+        longSrc.push_back(200 + i);
+      }
+    }
+    LookupIndex idx;
+    idx.markPrompt(static_cast<uint32_t>(longSrc.size()));
+    idx.append(longSrc);
+    const std::vector<uint32_t> prefix{1, 100, 101, 102, 103, 9, 104, 105, 106, 107};
+    idx.append(prefix);
+    std::array<uint32_t, 32> assumed{};
+    const auto p32 = idx.propose(assumed);
+    require(p32.count == 32 && assumed[4] == 9 && assumed[14] == 9 && assumed[24] == 9,
+            "32-row rename-aware CopySuffix proposal did not span 32 renamed tokens");
+    std::array<uint32_t, 15> tailAhead{}, tailActual{};
+    const auto ahead = idx.proposeAfter(assumed, tailAhead);
+    idx.append(assumed);
+    const auto actual = idx.propose(tailActual);
+    require(ahead.count == 15 && ahead == actual && tailAhead == tailActual &&
+                ahead.length == idx.copyLength() && ahead.length >= 32,
+            "32-row proposeAfter lookahead disagreed with appended rename-aware state");
+    LookupAcceptance rates;
+    const auto nextChances = rates.chances(kGreedy, ahead.length, ahead.count);
+    require(rates.needsCopyDraft(kGreedy, ahead.length, ahead.count, 16) ==
+                LookupAcceptance::needsDraft(nextChances, 16),
+            "32-row lookahead needsCopyDraft disagreed with needsDraft");
+  }
 }
 
 int main(int argc, char **argv) {
