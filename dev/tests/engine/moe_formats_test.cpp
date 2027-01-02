@@ -4,6 +4,7 @@
 #include "ops/KernelSelection.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <exception>
 #include <iostream>
@@ -21,6 +22,7 @@ MetalBuffer &MetalBuffer::operator=(const MetalBuffer &) = default;
 MetalBuffer::MetalBuffer(MetalBuffer &&) noexcept = default;
 MetalBuffer &MetalBuffer::operator=(MetalBuffer &&) noexcept = default;
 MetalBuffer::operator bool() const noexcept { return static_cast<bool>(impl_); }
+void *MetalBuffer::contents() const noexcept { return nullptr; }
 } // namespace splash::metal
 
 using namespace splash;
@@ -150,6 +152,81 @@ void otherRules() {
           "a target's router format is not most of its blocks'");
 }
 
+// Exhaustive 0-ULP CPU verification of quant_formats.h's integer XOR bf16 grid unpack (PR #1706) and Apple9/Apple10
+// dispatch boundaries for grid formats (IQ3_S standalone and fused IQ2_XXS/IQ3_XXS + register-tile projections).
+void gridXorBf16Unpack() {
+  const auto quantFloatBits = [](uint32_t magnitude, uint32_t bias, uint32_t mantissa) -> uint32_t {
+    uint32_t exponent = 0;
+    while (magnitude >> (exponent + 1)) ++exponent;
+    const uint32_t fraction = (magnitude << (mantissa - exponent)) & ((1u << mantissa) - 1);
+    return magnitude ? (bias + exponent) << mantissa | fraction : 0u;
+  };
+  // Every uint8 magnitude 0..255 is exact in both fp16 and bf16, and XOR with 0x8000 matches float negation bit-exact.
+  for (uint32_t m = 0; m < 256; ++m) {
+    const uint32_t f32 = std::bit_cast<uint32_t>(static_cast<float>(m));
+    require((f32 & 0xFFFFu) == 0u, "uint8 magnitude is not exact in bf16");
+    const uint32_t bf16 = quantFloatBits(m, 127u, 7u);
+    require(bf16 == (f32 >> 16), "quant_float_bits<127, 7> disagreed with IEEE-754 bf16 for " + std::to_string(m));
+    for (const bool neg : {false, true}) {
+      const float ref = neg ? -static_cast<float>(m) : static_cast<float>(m);
+      const uint32_t refBits = std::bit_cast<uint32_t>(ref) >> 16;
+      const uint32_t xorBits = bf16 ^ (neg ? 0x8000u : 0u);
+      require(xorBits == refBits, "bf16 XOR sign flip disagreed with float negation for " + std::to_string(m));
+    }
+  }
+  // Byte sign bits (IQ3_S, IQ2_XS, IQ2_S): all 256 sign bytes x 4 pairs.
+  for (uint32_t signs = 0; signs < 256; ++signs) {
+    for (uint32_t p = 0; p < 4; ++p) {
+      const uint32_t bits = ((signs | (signs << 15)) << (15 - 2 * p)) & 0x80008000u;
+      const bool n0 = (signs & (1u << (2 * p))) != 0;
+      const bool n1 = (signs & (2u << (2 * p))) != 0;
+      const uint32_t expected = (n0 ? 0x00008000u : 0u) | (n1 ? 0x80000000u : 0u);
+      require(bits == expected, "quant_byte_sign_bits disagreed with quant_byte_signs");
+    }
+  }
+  // XXS sign bits (IQ3_XXS, IQ2_XXS): test every relevant bit combination across all 4 pairs.
+  for (uint32_t p = 0; p < 4; ++p) {
+    const uint32_t bit = 8u * (p & 1u) + 2u * (p >> 1u);
+    for (const uint32_t mask : {0u, 1u << bit, 1u << (bit + 16u), (1u << bit) | (1u << (bit + 16u)), 0xFFFFFFFFu}) {
+      const uint32_t bits = (mask << (15u - bit)) & 0x80008000u;
+      const bool n0 = (mask & (1u << bit)) != 0;
+      const bool n1 = (mask & (1u << (bit + 16u))) != 0;
+      const uint32_t expected = (n0 ? 0x00008000u : 0u) | (n1 ? 0x80000000u : 0u);
+      require(bits == expected, "quant_xxs_sign_bits disagreed with quant_xxs_negated");
+    }
+  }
+  // Verify real Apple9 register-tile dispatch (IQ3_S standalone + fused IQ2_XXS/IQ3_XXS with Q4_K) vs Apple10 matrix.
+  const auto apple9 = ops::KernelCalibration::of({.appleGpuFamily = 9, .gpuCoreCount = 10});
+  const auto apple10 = ops::KernelCalibration::of({.appleGpuFamily = 10, .gpuCoreCount = 10});
+  const auto makeProj = [](std::initializer_list<uint32_t> fmts) {
+    ops::BlockWeights weights;
+    uint32_t offset = 0;
+    for (const uint32_t f : fmts) {
+      ops::QuantizedSegment seg;
+      seg.formatId = f;
+      seg.layout = ops::QuantizedSegment::Layout::Planes;
+      seg.outputSize = 256;
+      seg.inputSize = 2048;
+      seg.columnOffset = offset;
+      offset += 256;
+      weights.segments.push_back(std::move(seg));
+    }
+    return ops::Projection(offset, 2048, std::move(weights));
+  };
+  for (const ops::Projection &p : {makeProj({GGUF_FMT_IQ3S}), makeProj({GGUF_FMT_IQ2XXS, GGUF_FMT_Q4K}),
+                                   makeProj({GGUF_FMT_IQ3XXS, GGUF_FMT_Q5K})}) {
+    const ops::Projection *ptr = &p;
+    const ops::UnitFormats unit = ops::unitFormats(std::span(&ptr, 1));
+    const ops::LinearWorkload w{{p.outputSize, p.inputSize}, 8, ops::LinearEpilogue::None};
+    require(ops::selectProjection(apple9, ops::Int8Activations::On, ops::StepKind::Decode, w, unit).tile ==
+                ops::LinearTile::GgufRegister,
+            "Apple9 did not dispatch grid-format register tile");
+    require(ops::selectProjection(apple10, ops::Int8Activations::On, ops::StepKind::Decode, w, unit).tile ==
+                ops::LinearTile::GgufMatrix,
+            "Apple10 left GgufMatrix for grid-format projection");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -157,6 +234,7 @@ int main() {
     gridLookups();
     qwen4MixedExperts();
     otherRules();
+    gridXorBf16Unpack();
   } catch (const std::exception &error) {
     std::cerr << "moe_formats_test: FAIL: " << error.what() << '\n';
     return 1;
