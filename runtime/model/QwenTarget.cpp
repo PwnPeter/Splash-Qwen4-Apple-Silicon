@@ -522,10 +522,12 @@ void QwenTarget::addHead(metal::CommandGraph &graph, const ops::Linear &linear, 
                          metal::MetalBuffer logits, uint32_t rows, ops::LinearScratch scratch,
                          ops::PreparedInput prepared, const ops::HeadRanks &ranks, bool fusedGreedy) const {
   const ops::LinearBuffers buffers{.input = std::move(input), .output = logits, .scratch = scratch, .prepared = prepared};
-  const uint32_t tileCols = fusedGreedy && !ranks.most && !geometry_.finishesLogits()
-                                ? linear.greedyArgmaxTileColumns(vocabularyProjection(), rows)
-                                : 0;
-  if (tileCols) linear.addGreedyArgmaxHead(graph, buffers, vocabularyProjection(), rows);
+  const uint32_t argmaxCols = !geometry_.finishesLogits()
+                                  ? linear.greedyArgmaxTileColumns(vocabularyProjection(), rows)
+                                  : 0;
+  const uint32_t tileCols = fusedGreedy && !ranks.most ? argmaxCols : 0;
+  if (tileCols || (graph.preparesAlternates() && argmaxCols))
+    linear.addGreedyArgmaxHead(graph, buffers, vocabularyProjection(), rows);
   if (!tileCols || graph.preparesAlternates()) {
     if (ranks.most) linear.addRankedHead(graph, buffers, vocabularyProjection(), rows, ranks);
     if (!ranks.most || graph.preparesAlternates())

@@ -299,11 +299,13 @@ void Sampling::addSelection(metal::CommandGraph &graph, const TargetSamplingPara
                             const TargetRows &rows) const {
   const uint32_t lanes = static_cast<uint32_t>(policies.size());
   const uint32_t most = rows.laneCap;
-  if (buffers.argmaxTiles) {
+  if (buffers.argmaxTiles || graph.preparesAlternates()) {
     graph.add("decode_sample_argmax_tiles",
               {buffers.logits, buffers.outputTokens, buffers.laneRows},
-              TargetTileArgmaxParams{buffers.argmaxTiles, vocabulary_}, {most, lanes, 1}, {256, 1, 1});
-  } else {
+              TargetTileArgmaxParams{buffers.argmaxTiles ? buffers.argmaxTiles : 1u, vocabulary_}, {most, lanes, 1},
+              {256, 1, 1});
+  }
+  if (!buffers.argmaxTiles || graph.preparesAlternates()) {
     // An exclusion runs before any kernel selects.
     if (std::ranges::any_of(policies, [](const SamplingPolicy &p) { return p.excludedToken != SPLASH_NO_TOKEN; })) {
       if (rows.laneCap > 1)
