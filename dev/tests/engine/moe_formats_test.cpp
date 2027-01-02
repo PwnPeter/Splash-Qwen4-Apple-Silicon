@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // What a MoE plan takes from its blocks' formats (ops/KernelSelection.hpp). An oQh or unset segment's formatId is past
 // the formats' table, which the sanitizers see a rule index.
 #include "TestChecks.hpp"

@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 
 // Shared Qwen prefill and decode scratch: layouts and the arenas that own it.
 

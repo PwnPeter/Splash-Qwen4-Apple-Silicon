@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: <=16 KiB double-wide IndexerKeyTile with 32-row 2x16 tree scoring.
 #include "metal/abi/BlockIndexer.h"
 #include "metal/abi/KernelABI.h"
 #include "metal/abi/VerifyTree.h"

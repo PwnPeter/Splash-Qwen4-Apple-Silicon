@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // The target's RoPE rows of a decode step (ops::RoPE::addTreeTables): each
 // lane's rows, as its selector lays them out on the device, at its anchor's
 // position plus their depths in its tree, against rope_build_tables' rows at

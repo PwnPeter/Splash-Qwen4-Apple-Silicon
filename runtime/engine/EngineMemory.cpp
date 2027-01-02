@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: EngineBudget reply borrowing, tail checkpoint budgeting, and 32-row reply capture.
 #include "engine/Engine.hpp"
 #include "Checked.hpp"
 #include "engine/EngineAllocate.hpp"

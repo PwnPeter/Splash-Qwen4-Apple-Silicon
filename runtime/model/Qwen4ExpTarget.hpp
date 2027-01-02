@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 
 // The Qwen4 architecture's target: every block reads a mix of the residual streams and adds its output to each of
 // them, and full attention sees only the blocks that its indexer selects.

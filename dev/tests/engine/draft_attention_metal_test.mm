@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // Draft sliding-window attention, its context writers and windows against CPU references, for each compiled head pair
 // and causality: draft-attention METALLIB.
 #include "ChainRows.hpp"

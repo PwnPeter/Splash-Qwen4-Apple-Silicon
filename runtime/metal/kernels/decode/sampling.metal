@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: fused greedy argmax S=1..32 and 32-row verify block support.
 #include "metal/abi/Gguf.h"
 #include "metal/abi/KernelABI.h"
 #include "metal/kernels/common/logit_key.h"

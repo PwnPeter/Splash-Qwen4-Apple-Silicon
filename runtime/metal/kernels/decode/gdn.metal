@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: 32-row 2x16 GDN fold offset (first_row).
 #include "metal/kernels/common/gdn_decode.h"
 
 // Folds `rows` rows of a lane's accepted path (GDNFoldParams) into the state before them, written to `fold` as the

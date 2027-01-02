@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: precomputed BF16 grid tables and integer XOR sign bits.
 #include "metal/abi/QuantFormat.h"
 #include "metal/abi/QuantTables.h"
 #include <metal_stdlib>

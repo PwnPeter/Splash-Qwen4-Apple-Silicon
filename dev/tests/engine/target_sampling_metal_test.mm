@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // Target sampling against a direct CPU reference: penalties, exclusions, selections, thinking cutoffs and acceptance.
 // Data within float rounding of a cut or of a draw's second best fail as ambiguous instead of passing by chance.
 #include "ChainRows.hpp"

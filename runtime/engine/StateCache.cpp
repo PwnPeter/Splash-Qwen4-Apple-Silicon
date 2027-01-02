@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: per-conversation branch-point tracking for tail checkpoints.
 #include "engine/StateCache.hpp"
 
 #include "engine/DiskLabels.hpp"

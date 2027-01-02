@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: disposable -256-token tail checkpoints and EngineBudget reply-capture borrowing.
 #include "engine/Engine.hpp"
 #include "AwakeClock.hpp"
 #include "Supervision.hpp"

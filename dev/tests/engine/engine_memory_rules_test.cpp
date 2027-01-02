@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // The memory ledger's rules as the engine applies them: who a claim may take memory from, what a waiting claim holds,
 // and what is no claim at all.
 

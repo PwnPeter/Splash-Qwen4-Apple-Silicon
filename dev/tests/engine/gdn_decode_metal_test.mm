@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // GDN decode kernels against a direct CPU reference, for every compiled geometry and a two-layer state cell.
 #include "ChainRows.hpp"
 #include "TestBuffers.hpp"
@@ -1695,9 +1696,19 @@ void chainOfTwoBlocks(MetalBackend &backend, const GdnShape &shape, bool float32
   const std::array blockRows{sharedBuffer(backend, sizeof(SplashLaneRows)), sharedBuffer(backend, sizeof(SplashLaneRows))};
   *static_cast<SplashLaneRows *>(blockRows[0].contents()) = {0, kRows};
   *static_cast<SplashLaneRows *>(blockRows[1].contents()) = {kRows, rows - kRows};
+  // Exact-sized backing allocations so shader validation catches any read past `rows` on an empty second block.
+  const MetalBuffer exactTree = sharedBuffer(backend, uint64_t{rows} * sizeof(TreeRow));
+  std::memcpy(exactTree.contents(), whole.tree.contents(), exactTree.sizeBytes());
+  std::vector<MetalBuffer> exactPacked;
+  exactPacked.reserve(kLayers);
   CommandGraph graph;
   for (uint32_t layer = 0; layer < kLayers; ++layer) {
     GdnDecodeBuffers buffers = whole.decodeBuffers(layer);
+    const MetalBuffer layerPacked = sharedBuffer(backend, uint64_t{rows} * shape.packedWidth * 2);
+    std::memcpy(layerPacked.contents(), whole.packedRow(layer, 0, 0), layerPacked.sizeBytes());
+    exactPacked.push_back(layerPacked);
+    buffers.packed = layerPacked;
+    buffers.tree = exactTree;
     buffers.blockRows = blockRows;
     buffers.rows = rows;
     buffers.laneCap = SPLASH_LONGEST_VERIFY_ROWS;

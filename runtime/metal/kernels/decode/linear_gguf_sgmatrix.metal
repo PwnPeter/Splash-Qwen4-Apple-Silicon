@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: integer XOR BF16 grid-format unpack on Apple9 register tile.
 // GGUF decode with simdgroup_matrix on Apple9, whose MMA runs on the FP32 pipe, so other FP32 work is kept to a
 // minimum. A request lane's arithmetic does not depend on how many lanes share the threadgroup, nor does its result.
 #pragma clang fp reassociate(off)

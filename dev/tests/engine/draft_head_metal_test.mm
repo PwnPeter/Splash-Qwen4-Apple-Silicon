@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // A draft's head and selection (DFlashDraft::addHead, addSelection): a lane's tree is that of a step of the lane alone,
 // whatever runs beside it: draft-head METALLIB.
 #include "MoeFixture.hpp"

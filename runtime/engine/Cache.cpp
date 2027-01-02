@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: tail-checkpoint spacing and branch-point tracking.
 #include "engine/Cache.hpp"
 
 #include "AwakeClock.hpp"

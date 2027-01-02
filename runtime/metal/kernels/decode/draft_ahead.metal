@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: 32-row verify RoPE stride in draft_ahead.
 #include "metal/abi/DraftAttention.h"
 #include "metal/abi/VerifyTree.h"
 

@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 
 // Constants shared by host and shader compilation.
 // A draft's block beside other lanes, and the longest of a lane alone (ops::ExecutionPlans::draftBlockRows).

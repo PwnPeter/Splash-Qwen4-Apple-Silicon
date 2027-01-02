@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: 32-row solo verify lane bound in attention_step_splits.
 #include "metal/abi/PagedAttention.h"
 #include "metal/abi/VerifyTree.h"
 #include <metal_stdlib>

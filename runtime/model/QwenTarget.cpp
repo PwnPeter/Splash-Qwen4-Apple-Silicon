@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: wide GDN decode simdgroups and 32-row 2x16 verify blocks.
 #include "model/QwenTarget.hpp"
 
 #include "metal/abi/GDN.h"

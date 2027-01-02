@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 
 // The model the engine, native loop and transport tests run their engines
 // on, and the states and tickets it hands them.

@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: guard zero-row second GDN verify block against unsigned underflow.
 
 #include "metal/abi/KernelABI.h"
 #include "metal/kernels/common/gdn_primitives.h"
@@ -129,6 +130,9 @@ inline void gdn_decode_prologue(
     if (token < uint(popcount(pending_path)))
       gdn_load_pending<KeyHeads, ValueHeads, HeadDim, Rows>(
           pending_tape, shared.pending, token, splash_path_row(pending_path, token), value_head, lane);
+    // An empty second verify block still folds the first block's pending rows, without reading packed/tree rows.
+    if (!rows)
+      continue;
 
     // Past the block's rows, computes its last row again and writes none of it: skipping the work around the
     // reductions gives wrong tape rows and gates on Apple9.

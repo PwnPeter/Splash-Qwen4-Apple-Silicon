@@ -1,3 +1,4 @@
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 // The lookup proposals' index and acceptance estimate (model::LookupIndex, LookupAcceptance), against a direct search
 // and a replayed decode trace.
 #include "TestChecks.hpp"

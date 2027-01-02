@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: fused greedy LM-head argmax and 32-row verify block support.
 
 #include "Model.hpp"
 #include "QwenHybridLayout.hpp"

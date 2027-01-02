@@ -1,4 +1,5 @@
 #pragma once
+// Modified by PwnPeter (2026-2027) under Apache-2.0: Splash Apple Silicon v1.6.0 updates.
 
 // What a prefill command may hold and what a command or a pass of it does, in the model's units. No value is a time the
 // model guesses.
