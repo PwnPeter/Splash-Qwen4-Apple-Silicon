@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="500" viewBox="0 0 880 500">
+  <title>Throughput on Base Apple M5 32 GB (153.6 GB/s Only)</title>
+  <desc>Measured decode tok/s for Qwen4-35B-A3B on base fanless MacBook Air M5 32 GB (153.6 GB/s) only, 100% resident experts, active vision, 0.0 MiB swap growth. This Engine Rename (IQ3_XXS) 255.0; Upstream Splash 1.9.3 Rename (IQ3_XXS) 218.4; This Engine Rename (IQ4_XS) 179.2; This Engine 2 Users C=2 (IQ3_XXS) 148.3; This Engine Code (IQ3_XXS) 145.9; Upstream Splash 1.9.3 2 Users C=2 (IQ3) 143.5; This Engine Code (IQ4_XS) 126.2; Sushi 1.9.2 Copy (STQ-4bpw, MTP) 71.3; This Engine 64K Context (IQ4_XS) 60.6; oMLX 0.8.5 Code (oQ4e, MTP) 39.8.</desc>
+  <rect x="0.5" y="0.5" width="879" height="499" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <!-- Scale: x=296 is 0 tok/s, 280 tok/s = 336 px (1.20 px per tok/s), ticks at 0, 70, 140, 210, 280 -->
+  <path d="M295.5 112V452M379.5 112V452M463.5 112V452M547.5 112V452M631.5 112V452" fill="none" stroke="#21262d" stroke-width="1"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="28" y="36" font-size="15.5" font-weight="600" fill="#f0f6fc">Decode Throughput on Base Apple M5 32 GB (153.6 GB/s)</text>
+    <text x="28" y="56" font-size="12" fill="#8b949e">Fanless MacBook Air M5 32 GB only (100% resident experts &#183; Vision ON &#183; 0.0 MiB swap growth) &#8212; M5 Pro &amp; M5 Max excluded</text>
+    <g font-size="11.5" fill="#8b949e">
+      <rect x="28" y="74" width="10" height="10" rx="2" fill="#3fb950"/>
+      <text x="43" y="83">This Engine (DFlash-2 + Rename CopySuffix)</text>
+      <rect x="304" y="74" width="10" height="10" rx="2" fill="#58a6ff"/>
+      <text x="319" y="83">This Engine (C=2 / 64K Context)</text>
+      <rect x="520" y="74" width="10" height="10" rx="2" fill="#6e7681"/>
+      <text x="535" y="83">Upstream Splash 1.9.3 / Other M5 Stacks</text>
+    </g>
+    <g font-size="12.2" text-anchor="end">
+      <text x="282" y="134.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Rename (IQ3_XXS)</text>
+      <text x="282" y="168.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; Rename (IQ3)</text>
+      <text x="282" y="202.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Rename (IQ4_XS)</text>
+      <text x="282" y="236.5" fill="#f0f6fc" font-weight="500">This Engine &#183; 2 Users C=2 (IQ3_XXS)</text>
+      <text x="282" y="270.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Code (IQ3_XXS)</text>
+      <text x="282" y="304.5" fill="#8b949e">Upstream Splash 1.9.3 &#183; 2 Users C=2</text>
+      <text x="282" y="338.5" fill="#f0f6fc" font-weight="500">This Engine &#183; Code (IQ4_XS, DF2 all)</text>
+      <text x="282" y="372.5" fill="#8b949e">Sushi 1.9.2 &#183; Copy (STQ-4bpw, MTP)</text>
+      <text x="282" y="406.5" fill="#f0f6fc" font-weight="500">This Engine &#183; 64K Context (IQ4_XS)</text>
+      <text x="282" y="440.5" fill="#8b949e">oMLX 0.8.5 &#183; Code (oQ4e, MTP)</text>
+    </g>
+    <rect x="296" y="120" width="306.0" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="154" width="262.1" height="20" rx="4" fill="#6e7681"/>
+    <rect x="296" y="188" width="215.0" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="222" width="178.0" height="20" rx="4" fill="#58a6ff"/>
+    <rect x="296" y="256" width="175.1" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="290" width="172.2" height="20" rx="4" fill="#6e7681"/>
+    <rect x="296" y="324" width="151.4" height="20" rx="4" fill="#3fb950"/>
+    <rect x="296" y="358" width="85.6" height="20" rx="4" fill="#6e7681"/>
+    <rect x="296" y="392" width="72.7" height="20" rx="4" fill="#58a6ff"/>
+    <rect x="296" y="426" width="47.8" height="20" rx="4" fill="#6e7681"/>
+    <g font-size="12">
+      <text x="612.0" y="134.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">255.0 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+16.8% &#183; 13.6 tok/cyc</tspan></text>
+      <text x="568.1" y="168.5" fill="#c9d1d9">218.4 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">11.6 tok/cyc &#183; +149 MiB</tspan></text>
+      <text x="521.0" y="202.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">179.2 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+24.8% &#183; 202.8 peak</tspan></text>
+      <text x="484.0" y="236.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">148.3 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+3.4% &#183; 151.0 peak</tspan></text>
+      <text x="481.1" y="270.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">145.9 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">+1.9% &#183; 149.8 peak</tspan></text>
+      <text x="478.2" y="304.5" fill="#c9d1d9">143.5 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">C=2 parallel &#183; +149 MiB</tspan></text>
+      <text x="457.4" y="338.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">126.2 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#56d364">127.9 pk &#183; -117 MiB RAM</tspan></text>
+      <text x="391.6" y="372.5" fill="#c9d1d9">71.3 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">44.3 code &#183; 32K &#183; no vision</tspan></text>
+      <text x="378.7" y="406.5" fill="#f0f6fc"><tspan font-weight="600" fill="#f0f6fc">60.6 tok/s</tspan><tspan dx="6" fill="#6e7681">&#183;</tspan><tspan dx="6" fill="#6cb6ff">+15.0% &#183; needle PASS</tspan></text>
+      <text x="353.8" y="440.5" fill="#c9d1d9">39.8 tok/s <tspan dx="4" fill="#6e7681">&#183;</tspan><tspan dx="4" fill="#8b949e">52.4 copy &#183; 34.6 prose</tspan></text>
+    </g>
+    <g font-size="11" fill="#6e7681" text-anchor="middle">
+      <text x="295.5" y="472">0</text>
+      <text x="379.5" y="472">70</text>
+      <text x="463.5" y="472">140</text>
+      <text x="547.5" y="472">210</text>
+      <text x="631.5" y="472">280</text>
+    </g>
+  </g>
+</svg>

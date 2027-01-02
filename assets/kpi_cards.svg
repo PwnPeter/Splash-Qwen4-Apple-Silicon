@@ -1,29 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="144" viewBox="0 0 880 144">
-  <title>Prompt 100K: 492.6 tok/s &#183; Decode (1 user): 65.8 tok/s &#183; Decode (Table / 4-Lane): 125.7 tok/s &#183; 100K Context: 39.6 tok/s</title>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="880" height="148" viewBox="0 0 880 148">
+  <title>Prompt 64K / 100K: 896.2 tok/s &#183; Decode (1 user): 126.2 tok/s &#183; Decode (2 users): 148.3 tok/s &#183; Long Context: 60.6 tok/s</title>
   <g fill="#161b22" stroke="#30363d" stroke-width="1">
-    <rect x="0.5" y="6.5" width="207" height="131" rx="12"/>
-    <rect x="224.5" y="6.5" width="207" height="131" rx="12"/>
-    <rect x="448.5" y="6.5" width="207" height="131" rx="12"/>
-    <rect x="672.5" y="6.5" width="207" height="131" rx="12"/>
+    <rect x="0.5" y="6.5" width="207" height="135" rx="12"/>
+    <rect x="224.5" y="6.5" width="207" height="135" rx="12"/>
+    <rect x="448.5" y="6.5" width="207" height="135" rx="12"/>
+    <rect x="672.5" y="6.5" width="207" height="135" rx="12"/>
   </g>
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
     <g font-size="12.5" font-weight="500" fill="#8b949e">
-      <text x="18" y="36">Prompt 100K</text>
-      <text x="242" y="36">Decode (1 user)</text>
-      <text x="466" y="36">Decode (Table / 4-Lane)</text>
-      <text x="690" y="36">100K Context</text>
+      <text x="18" y="34">Prompt 64K / 100K</text>
+      <text x="242" y="34">Decode (1 user)</text>
+      <text x="466" y="34">Decode (2 users)</text>
+      <text x="690" y="34">Long Context</text>
     </g>
     <g font-size="31" font-weight="700" fill="#f0f6fc">
-      <text x="18" y="80">492.6<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
-      <text x="242" y="80">65.8<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
-      <text x="466" y="80">125.7<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
-      <text x="690" y="80">39.6<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="18" y="78">896.2<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="242" y="78">126.2<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="466" y="78">148.3<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
+      <text x="690" y="78">60.6<tspan dx="5" font-size="13.5" font-weight="500" fill="#8b949e">tok/s</tspan></text>
     </g>
-    <g font-size="11" font-weight="500">
-      <text x="18" y="112" fill="#3fb950">+3.1% vs Upstream &#183; 525.5 16K</text>
-      <text x="242" y="112" fill="#3fb950">+3.0% code &#183; 62.9 all &#183; 0 diffs</text>
-      <text x="466" y="112" fill="#58a6ff">127.8 HTTP &#183; +162 4-lane slots</text>
-      <text x="690" y="112" fill="#58a6ff">+3.3% &#183; 0 swap &#183; vision 2/2</text>
+    <g font-size="10.8" font-weight="500">
+      <text x="18" y="106" fill="#3fb950">M5 64K &#183; 961.2 23.5K (+2.5%)</text>
+      <text x="18" y="124" fill="#8b949e">M4 16 GB: 492.6 (100K)</text>
+      <text x="242" y="106" fill="#3fb950">M5 IQ4 code &#183; 179.2 rename</text>
+      <text x="242" y="124" fill="#8b949e">M4 16 GB: 65.8 code &#183; 125.7 tbl</text>
+      <text x="466" y="106" fill="#58a6ff">M5 IQ3 C=2 (+3.4%) &#183; 151 pk</text>
+      <text x="466" y="124" fill="#8b949e">M5 IQ3 rename: 255.0 (+16.8%)</text>
+      <text x="690" y="106" fill="#58a6ff">M5 64K (+15.0%) &#183; Vision 0.39s</text>
+      <text x="690" y="124" fill="#8b949e">M4 100K: 39.6 &#183; 0.0 MiB swap</text>
     </g>
   </g>
 </svg>

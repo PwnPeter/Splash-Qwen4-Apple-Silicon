@@ -24,8 +24,14 @@ relaunch QSA scratch clamping and resident-proportional GGUF load staging,
 loan-balanced ExpertStore elastic chunk growth (aboveOwnFloor) and worst-case
 commandLoads streaming round bounds, pipelined GgufLoadSession startup overlap,
 256-row ascending-LBA SparseRowStore prefetch sorting, zero-allocation
-LookupAcceptance::needsCopyDraft suffix-copy look-ahead, Apple9 mixed
-whole/short prefill row-group selection, Apple9 half-group simdgroup_matrix
+LookupAcceptance::needsCopyDraft suffix-copy look-ahead, rename-aware
+CopySuffix exact-match look-ahead (accepting identifier renames across
+refactoring edits via deterministic multi-token prefix verification),
+EngineBudget reply-capture borrowing of idle prefill workspace slots under
+tight --max-memory ceilings (8.0x faster Turn-2 TTFT with zero extra peak
+memory), Apple10 (M5) IQ4_XS threadgroup scale staging in moe_matrix_tile,
+Apple10 (M5) 8-row Neural Accelerator shortTile extension to Q5_K/Q6_K/Q8_0,
+Apple9 mixed whole/short prefill row-group selection, Apple9 half-group simdgroup_matrix
 8-row GGUF MoE decode tiles with dequant16, single-stage 6 KiB gate/up and
 shared codebook table Apple9 MoE prefill fragments, NVFP4 own-blocks sparse
 prefill attention (KV_BLOCK_2), fused 0-ULP HyperConnection Table16 decode
@@ -66,6 +72,8 @@ Upstream & Third-Party Credits
 - Unified-Memory Idle KV Extent Trim & Host-Pressure Refill Quiet-Window
   Design Inspiration: gufo-org/gufo (MIT License —
   https://github.com/gufo-org/gufo, PR #2756 / commit 123c2398).
+- Rename-Aware CopySuffix Look-Ahead Design Inspiration: jesdga95/basalt
+  (MIT License — https://github.com/jesdga95/basalt).
 - Model Weights & Draft (not included): Qwen/Qwen4-35B-A3B
   (https://huggingface.co/Qwen/Qwen4-35B-A3B), Unsloth GGUF quantizations
   (https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), and the matching
